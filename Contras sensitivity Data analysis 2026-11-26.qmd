@@ -1,0 +1,6148 @@
+---
+title: "Contrast Sensitivity and Hip Fracture in Older Women: A 20-Year Follow-Up of the Study of Osteoporotic Fractures"
+format:
+  html:
+    toc: true
+    toc-depth: 4
+    number-sections: false
+    code-fold: false
+    theme: cosmo
+
+editor: visual
+
+execute:
+  echo: true
+  warning: false
+  message: false
+  cache: false
+---
+
+## Import libraries
+
+```{r}
+library(haven)
+library(tidyverse)
+library(survival)
+library(survminer)
+library(lme4)
+library(gtsummary)
+library(rms)
+library(ggplot2)
+library(cmprsk)
+library(purrr)
+library(mice)
+library(gt)
+library(Hmisc)
+library(tibble)
+library(patchwork)
+```
+
+## Import exposure and covariates
+
+```{r}
+setwd('D:/flinders/Contrast sensitivity score')
+
+v1vision<- read_sas("D:/flinders/Ryan SOF/SOF all data/Vision/v1vision.sas7bdat") 
+v2vision<- read_sas("D:/flinders/Ryan SOF/SOF all data/Vision/v2vision.sas7bdat") 
+
+
+
+v1BMI<- read_sas("D:/flinders/Ryan SOF/SOF all data/Anthropometric Measures/v1anthro.sas7bdat") |>  select(ID, V1BMI )
+v2BMI<- read_sas("D:/flinders/Ryan SOF/SOF all data/Anthropometric Measures/v2anthro.sas7bdat") |>  select(ID, V2BMI )
+
+v1MMSE<- read_sas("D:/flinders/Ryan SOF/SOF all data/Cognitive Function/v1cogfxn.sas7bdat") 
+
+#no v2MMSE
+
+v1demo<- read_sas("D:/flinders/Ryan SOF/SOF all data/Demographics/v1demogr.sas7bdat") |> select(ID, V1EDUC, V1AGE) #AGE, EDU
+v2demo<- read_sas("D:/flinders/Ryan SOF/SOF all data/Demographics/v2demogr.sas7bdat") |> select(ID, V2AGE) #AGE, use V1 EDU
+
+
+v1lifestyle<- read_sas("D:/flinders/Ryan SOF/SOF all data/Life style/v1lifestyle.sas7bdat") |> select(ID, V1LIFDRY, V1NDRLIF,V1TTLFWT,V1SMOKE,V1EXER)
+
+v2lifestyle<- read_sas("D:/flinders/Ryan SOF/SOF all data/Life style/v2lifestyle.sas7bdat") |> select (ID, V2EXER)
+
+
+#TTLFWT: total number of time of acitivity/year over lifetime (teen+30+50+now),weighted by intensity of activity level. 
+#sMOKE status: Never, past, current
+v1physical_performance<- read_sas("D:/flinders/Ryan SOF/SOF all data/Physical Performance/v1physperf.sas7bdat") |> select(ID, V1CHRTM,V1GRPAVG,V1WLKSPD )
+v2physical_performance<- read_sas("D:/flinders/Ryan SOF/SOF all data/Physical Performance/v2physperf.sas7bdat") |> select(ID, V2CHRTM,V2GRPAVG,V2WLKSPD )
+
+
+v1fall_prefx<-read_sas("D:/flinders/Ryan SOF/SOF all data/Fractures and Falls History/v1fxfall.sas7bdat") |> select(ID,V1FALL, V1FX50)
+v2fall_prefx<-read_sas("D:/flinders/Ryan SOF/SOF all data/Fractures and Falls History/v2fxfall.sas7bdat") |> select(ID,V2FALL)
+
+
+v1charlson<-read_sas("D:/flinders/Contrast sensitivity score/charlson/charlson_all.sas7bdat") |> filter(visit==1) |> select(ID,charlson)
+v2charlson<-read_sas("D:/flinders/Contrast sensitivity score/charlson/charlson_all.sas7bdat") |> filter(visit==2) |> select(ID,charlson)
+
+bmd<-read_sas("D:/flinders/Ryan SOF/SOF all data/Dual X-ray Absorptiometry (DXA)/v2dxhp.sas7bdat") |> select(ID, V2FND)
+
+## medications
+## Oral estrogen,OESUSE, Steroid pills use 
+
+# 0, never, 1 past, 2 current
+
+v1meds<-read_sas("D:/flinders/Ryan SOF/SOF all data/Medications/v1meds.sas7bdat") |> select(ID,V1OESUSE,V1STRUSE,V1LNBNZ,V1SZUSE,V1ANTDEP, V1THIUSE, V1THYUSE,V1VTDUSE, V1CAUSE)
+table(v1meds$V1LNBNZ)
+
+##Self-rated health
+
+v1qol <- read_sas(
+  "D:/flinders/Ryan SOF/SOF all data/Quality of life/v1qol.sas7bdat"
+) |>
+  select(ID, V1COMP) |> mutate(
+     V1COMP2 = case_when(
+      V1COMP %in% c(1, 2) ~ 1L,
+      V1COMP ==3 ~ 2L,
+      V1COMP %in% c(4, 5) ~ 3L,
+      TRUE ~ NA_integer_
+    ),
+    V1COMP2= factor(
+      V1COMP2,
+      levels = c(1, 2, 3),
+      labels = c("Excellent/good", "Fair", "Poor/very poor")
+    )
+  )
+
+# table(v1qol$self_rated_health)
+# with(v1qol, table(V1COMP, self_rated_health, useNA = "ifany"))
+
+# Walking exercise
+
+# Hip fracture
+
+frac<-read_sas("D:/flinders/Ryan SOF/SOF all data/Endpoints Outcomes/v1endpt.sas7bdat") |> select(ID, V1HIPI, V1HIPF, V1DEATH, V1FOLALL)
+frac2<-read_sas("D:/flinders/Ryan SOF/SOF all data/Endpoints Outcomes/v2endpt.sas7bdat") |> select(ID, V2HIPI, V2HIPF, V2DEATH,V2FOLALL)
+
+
+```
+
+## Covariates
+
+```{r}
+
+baseline_variables <- v1vision |>
+  left_join(v1BMI, by = "ID") |>
+  left_join(v1MMSE, by = "ID") |>
+  left_join(v1demo, by = "ID") |>
+  left_join(v1lifestyle, by = "ID") |>
+  left_join(v1physical_performance, by = "ID") |> 
+  left_join(v1fall_prefx,by="ID") |> 
+  left_join(bmd,by="ID") |> 
+  left_join(v1charlson,by="ID") |> 
+  left_join(v1meds,by="ID") |> 
+  left_join(v1qol,by="ID") |> 
+  mutate(
+    # Standardise V1TTLFWT and V1LIFDRY
+    across(
+      c(
+        V1TTLFWT,
+        V1LIFDRY,
+        V1CSLAVG,
+        V1CSHAVG
+             ),
+      ~ as.numeric(scale(.x)),
+      .names = "{.col}_Z"
+    )
+  ) |> mutate(
+    age_group = cut(
+      V1AGE,
+      breaks = c(65, 70, 75, 80, Inf),
+      labels = c("65–<70", "70–<75", "75–<80","80+"),
+      right = FALSE
+    )
+  )
+
+
+names(baseline_variables)
+# table(baseline_variables$V1LNBNZ)
+```
+
+## Hip fracture and death
+
+```{r}
+
+
+# names(frac)
+# table(frac$V1HIPI,useNA = "ifany")
+# table(frac$V1DEATH,useNA = "ifany")
+
+frac_vision<-frac |> left_join(baseline_variables,by="ID") |> 
+  mutate(HIP_DEATH=case_when(
+    V1HIPI==1~1, 
+    V1HIPI==0 & V1DEATH==1~2,
+    V1HIPI==0 &V1DEATH==0~0
+    )) |> 
+  mutate(HIP_DEATHF=case_when(
+    V1HIPI==1~V1HIPF, 
+    V1HIPI==0 & V1DEATH==1~V1FOLALL,
+    V1HIPI==0 &V1DEATH==0~V1FOLALL
+    
+  )) |> 
+   mutate(COMPETING_DEATH=case_when(
+    HIP_DEATH==2~1,
+    HIP_DEATH==1|HIP_DEATH==0~0
+    )) |> 
+  relocate(
+    V1HIPF,
+    V1HIPI,
+    V1DEATH,
+    V1FOLALL,
+    HIP_DEATH,
+    HIP_DEATHF,
+    COMPETING_DEATH,
+    .after = ID
+  ) 
+
+```
+
+## Categorical variables
+
+```{r}
+frac_vision <- frac_vision |>
+  mutate(
+    
+    V1HIPI = factor(
+    V1HIPI,
+    levels = c(0, 1),
+    labels = c("No hip fracture", "Hip fracture")
+    ),    
+    
+    age_group = factor(
+      age_group
+    ),
+   
+      V1SMOKE = factor(
+      V1SMOKE,
+      levels = c(0,1,2),
+      labels = c("Never", "Past","Current")
+      ),
+    
+     # oral estrogen use 
+      V1OESUSE = factor( 
+      V1OESUSE,
+      levels = c(0,1,2),
+      labels = c("Never", "Past","Current")
+      ),
+    
+       
+      #Steroid pills use  
+      V1STRUSE = factor(   
+      V1STRUSE,
+      levels = c(0,1,2),
+      labels = c("Never", "Past","Current")
+      ),
+    
+      ##seizure medication
+  
+      V1SZUSE = factor(   #Seizure medication
+      V1SZUSE,
+      levels = c(0,1,2),
+      labels = c("Never", "Past","Current")
+      ),
+    
+    # Thiazide use
+    
+      V1THIUSE = factor(
+      V1THIUSE,
+      levels = c(0,1,2),
+      labels = c("Never", "Past","Current")
+      ),
+    
+    # Thyroid hormones use
+    
+      V1THYUSE = factor(
+      V1THYUSE,
+      levels = c(0,1,2),
+      labels = c("Never", "Past","Current")
+      ),
+    
+    # Vitamin D use
+    
+        
+      V1VTDUSE = factor(
+      V1VTDUSE,
+      levels = c(0,1,2),
+      labels = c("Never", "Past","Current")
+      ),
+    
+    # Calcium supplement use
+    
+      V1CAUSE = factor(
+      V1CAUSE,
+      levels = c(0,1,2),
+      labels = c("Never", "Past","Current")
+      ),
+     
+    
+     #LONG-ACT BENZODIAZAPINE USE PAST 12 months
+    
+      V1LNBNZ= factor(   
+      V1LNBNZ,
+      levels = c(0, 1),
+      labels = c("No", "Yes")
+    ),
+
+    #ANTIDEPRESSANT USE PAST 12 months
+      V1ANTDEP= factor(    
+      V1ANTDEP,
+      levels = c(0, 1),
+      labels = c("No", "Yes")
+    ),
+    
+      
+      V1CAT = factor(    #cataracts
+      V1CAT,
+      levels = c(0, 1),
+      labels = c("No", "Yes")
+    ),
+    
+     V1FALL = factor(
+      V1FALL,
+      levels = c(0, 1),
+      labels = c("No", "Yes")
+    ),
+    
+    V1FX50 = factor(
+      V1FX50,
+      levels = c(0, 1),
+      labels = c("No", "Yes")
+    ),
+    
+    V1EXER= factor(
+      V1EXER,
+      levels = c(0, 1),
+      labels = c("No", "Yes")
+    ),
+    
+      V1GLAS = factor(
+      V1GLAS,
+      levels = c(1,2,3,4,5,6),
+      labels = c("Always wears regular lenses", "Wears for distance only","Wears for reading/near viewing only",
+                 "Does not wear","Always wears bifocals","Different glasses for distance and near")
+    )
+    
+ )
+
+
+```
+
+## Age distribution
+
+```{r}
+frac_vision |>
+  summarise(
+    mean_age   = mean(V1AGE, na.rm = TRUE),
+    median_age = median(V1AGE, na.rm = TRUE),
+    min_age    = min(V1AGE, na.rm = TRUE),
+    max_age    = max(V1AGE, na.rm = TRUE)
+  )
+
+
+table(frac_vision$age_group)
+
+#check low and high spatial frequency.
+
+mean(frac_vision$V1CSLAVG,na.rm=TRUE)
+mean(frac_vision$V1CSHAVG,na.rm=TRUE)
+
+```
+
+## Table 1
+
+```{r}
+
+n_missing_hip <- sum(is.na(frac_vision$V1HIPI))
+n_total <- nrow(frac_vision)
+n_included <- n_total - n_missing_hip
+
+table1 <- frac_vision |>
+  select(
+    V1HIPI, V1CSAVG, V1CSLAVG,V1CSHAVG, V1AGE, age_group,V1CAT, V1BMI, V1ACCORR, V1GLAS, V2FND,
+    V1FALL, V1FX50,  V1SHT3MS, V1EDUC, V1SMOKE,
+    V1LIFDRY, V1EXER, V1TTLFWT, V1CHRTM, V1GRPAVG, V1WLKSPD, V1OESUSE, V1STRUSE, V1THIUSE, V1THYUSE, V1VTDUSE, V1CAUSE, V1SZUSE,V1LNBNZ, V1ANTDEP, charlson,V1COMP2
+  ) |>
+  tbl_summary(
+    by = V1HIPI,
+    label = list(
+      V1CSAVG  ~ "Average overall contrast sensitivity score, both eyes",
+      V1CSLAVG  ~ "Average contrast sensitivity for low spatial frequency, both eyes" ,
+      V1CSHAVG  ~ "Average contrast sensitivity for high spatial frequency, both eyes" ,
+      V1AGE    ~ "Age, y",
+      age_group ~ "Age group, y",
+      V1EDUC   ~ "Education, y",
+      V1SMOKE  ~ "Smoking status",
+      V1LIFDRY ~ "Lifetime alcohol use, drink-years",
+      V1BMI    ~ "Body mass index",
+      V1CAT    ~ "History of cataract",
+      V1ACCORR ~ "Correct responses on visual acuity test, both eyes",
+      V1GLAS   ~ "Wears glasses",
+      V2FND    ~ "Femoral neck BMD at visit 2, g/cm²",
+      V1FALL   ~ "Fall during the previous 12 months",
+      V1FX50   ~ "Fracture since age 50 y",
+      V1SHT3MS ~ "Short Mini-Mental State Examination score",
+      V1OESUSE ~ "Oral estrogen use",
+      V1STRUSE ~ "Steroid pills use",
+      V1THIUSE ~ "Thiazide use", 
+      V1THYUSE ~ "Thyroid hormones use",      
+      V1VTDUSE ~ "Vitamin D use",   
+      V1CAUSE  ~ "Calcium supplement use",
+      V1SZUSE  ~ "Seizure medication use",
+      V1LNBNZ  ~ "Long-acting benzodiazepine use in the past 12 months",
+      V1ANTDEP ~ "Taken antidepressants in the past 12 months",
+      V1EXER ~ "Take walks for exercise",
+      V1TTLFWT ~ paste0(
+        "Lifetime physical activity, intensity-weighted ",
+        "annual frequency"
+      ),
+      V1CHRTM  ~ "Time to complete 5 chair stands, s",
+      V1GRPAVG ~ "Mean grip strength, kg",
+      V1WLKSPD ~ "Usual walking speed, m/s",
+      charlson ~ "Comorbidity score",
+      V1COMP2 ~ "Self-rated overall health"
+         ),
+    type = list(
+      c(age_group, V1CAT, V1FALL, V1SMOKE, V1FX50, V1GLAS,V1EXER, V1OESUSE, V1STRUSE, V1THIUSE, V1THYUSE, V1VTDUSE, V1CAUSE, V1SZUSE, V1LNBNZ, V1ANTDEP,V1COMP2) ~ "categorical",
+      c(
+        V1CSAVG, V1CSLAVG, V1CSHAVG, V1AGE, V1ACCORR, V1BMI, V2FND,
+        V1SHT3MS, V1EDUC, V1LIFDRY, V1TTLFWT,
+        V1CHRTM, V1GRPAVG, V1WLKSPD, charlson
+      ) ~ "continuous2"     #requested summaries on separate rows such as mean, meadian, min, max
+    ),
+    statistic = list(
+      all_continuous2() ~ c("{mean} ({sd})", "{median} ({p25}-{p75})"),
+      all_categorical() ~ "{n} ({p}%)"
+    ),
+    digits = list(
+      all_continuous2() ~ 1,
+      all_categorical() ~ c(0, 1)
+    ),
+    missing = "ifany",
+    missing_text = "Missing"
+  ) |>
+  
+  add_p(
+    test = list(
+      c(V1LIFDRY, V1TTLFWT) ~ "wilcox.test",
+      c(
+        V1CSAVG, V1CSLAVG, V1CSHAVG, V1AGE, V1ACCORR, V1BMI, V2FND,
+        V1SHT3MS, V1EDUC, V1CHRTM, V1GRPAVG,
+        V1WLKSPD, charlson
+      ) ~ "t.test",
+      all_categorical() ~ "chisq.test"
+    ),
+    pvalue_fun = label_style_pvalue(digits = 3)
+  ) |>
+  
+  
+  modify_table_body(
+  ~ .x |>
+    mutate(
+      across(
+        starts_with("stat_"),
+        ~ .x |>
+          gsub(
+            pattern = "(?<![0-9,])([0-9]),([0-9]{3})(?![0-9,])",
+            replacement = "\\1\\2",
+            perl = TRUE
+          ) |>
+          gsub(
+            pattern = "(?<=[0-9]),(?=[0-9]{3}\\b)",
+            replacement = "\u202F",
+            perl = TRUE
+          )
+      )
+    )
+) |>
+modify_header(
+  label ~ "**Characteristic**",
+  stat_1 ~ "**No hip fracture**  \nN = {gtsummary::style_number(n, big.mark = '')}",
+  stat_2 ~ "**Hip fracture**  \nN = {gtsummary::style_number(n, big.mark = '')}",
+  p.value ~ "**P value**"
+) |>
+modify_caption(
+  paste0(
+    "**Table 1. Baseline Characteristics According to Hip Fracture ",
+    "Status During Follow-up (N = ", n_included, ")**"
+  )
+) |>
+  modify_footnote(
+    all_stat_cols() ~
+      "Data are presented as mean (SD), median (IQR), or No. (%) unless otherwise indicated."
+  ) |>
+   modify_source_note(
+  paste0(
+    "Of the ", n_total, " enrolled women, ", n_included,
+    " had known hip fracture status and are included in this table. ",
+    "Hip fracture status was missing for ", n_missing_hip, " women."
+  )
+) |>
+  
+  modify_source_note(
+    "Abbreviations: BMD, bone mineral density; IQR, interquartile range; SD, standard deviation."
+  ) |>
+  bold_labels() |> 
+as_gt() |>
+  gt::opt_css(css = "caption { text-align: left !important; }") 
+ 
+  
+table1
+
+```
+
+## Table 2
+
+```{r}
+
+incidence_rate<-frac_vision |>mutate(
+  death_after_hip= ifelse(V1HIPI=="Hip fracture"& V1DEATH==1,1,0)
+   ) |> mutate(
+  death_without_hip= ifelse(V1HIPI=="No hip fracture"&V1DEATH==1, 1,0)     
+    ) |> select(ID, V1HIPI, V1HIPF, V1DEATH, V1FOLALL,death_after_hip, death_without_hip)
+
+
+incidence_rate <- frac_vision |>
+  mutate(
+    death_after_hip = as.integer(
+      V1DEATH == 1 &
+        V1HIPI == "Hip fracture" &
+        V1HIPF < V1FOLALL
+    ),
+    death_without_hip = as.integer(
+      V1DEATH == 1 &
+        V1HIPI == "No hip fracture"
+    )
+  ) 
+
+
+hip_fracture_incidence <- incidence_rate |>
+  summarise(
+    hips = sum(V1HIPI== 'Hip fracture', na.rm = TRUE),
+    person_years = sum(V1HIPF, na.rm = TRUE) / 365.25,
+    rate_per_1000_py = hips / person_years * 1000
+  )
+hip_fracture_incidence
+
+overall_death_mortality <- incidence_rate |>
+  summarise(
+    deaths = sum(V1DEATH == 1, na.rm = TRUE),
+    person_years = sum(V1FOLALL, na.rm = TRUE) / 365.25,
+    rate_per_1000_py = deaths / person_years * 1000
+  )
+
+overall_death_mortality 
+
+
+death_no_hip <- incidence_rate |>
+  filter(V1HIPI == "No hip fracture") |>
+  summarise(
+    deaths = sum(V1DEATH == 1, na.rm = TRUE),
+    person_years = sum(V1FOLALL, na.rm = TRUE) / 365.25,
+    rate_per_1000_py = deaths / person_years * 1000
+  )
+
+death_no_hip
+
+mortality_after_hip <- incidence_rate |>
+  filter(V1HIPI == "Hip fracture") |>
+  summarise(
+    deaths = sum(death_after_hip == 1, na.rm = TRUE),
+    person_years = sum(V1FOLALL - V1HIPF, na.rm = TRUE) / 365.25,  #note we minuse the V1HIPF
+    rate_per_1000_py = deaths / person_years * 1000
+  )
+
+mortality_after_hip
+
+
+table2_data <- bind_rows(
+  hip_fracture_incidence |>
+    transmute(                            #transmute() creates or transforms columns and keeps only the columns specified.
+      outcome = "Hip fracture",
+      events = hips,
+      person_years,
+      rate_per_1000_py
+    ),
+  overall_death_mortality |>
+    transmute(
+      outcome = "All-cause mortality",
+      events = deaths,
+      person_years,
+      rate_per_1000_py
+    ),
+  death_no_hip |>
+    transmute(
+      outcome = "Mortality among women without hip fracture",
+      events = deaths,
+      person_years,
+      rate_per_1000_py
+    ),
+  mortality_after_hip |>
+    transmute(
+      outcome = "Mortality after hip fracture",
+      events = deaths,
+      person_years,
+      rate_per_1000_py
+    )
+)
+
+table2 <- table2_data |>
+  gt() |>
+  tab_header(
+    title = "Table 2. Crude hip fracture incidence and mortality rates"
+  ) |>
+    cols_label(
+    outcome = "Outcome",
+    events = "Events, No.",
+    person_years = "Person-years",
+    rate_per_1000_py = "Rate per 1000 person-years"
+  ) |>
+    fmt_number(columns = events, decimals = 0, use_seps = FALSE) |>
+  fmt_number(
+    columns = person_years,
+    rows = person_years >= 10000,
+    decimals = 1,
+    sep_mark = "\u202F"
+  ) |>
+  fmt_number(
+    columns = person_years,
+    rows = person_years < 10000,
+    decimals = 1,
+    use_seps = FALSE
+  ) |>
+  fmt_number(columns = rate_per_1000_py, decimals = 2, use_seps = FALSE) |>
+  
+  tab_footnote(
+    footnote = paste(
+      "This is mortality among women who did not sustain a hip fracture",
+      "during follow-up; deaths in this group are competing events for hip fracture."
+    ),
+    locations = cells_body(
+      columns = outcome,
+      rows = outcome == "Mortality among women without hip fracture"
+    )
+  ) |>
+  tab_footnote(
+    footnote = paste(
+      "Person-time is measured from hip fracture to death",
+      "or the end of follow-up."
+    ),
+    locations = cells_body(
+      columns = outcome,
+      rows = outcome == "Mortality after hip fracture"
+    )
+  ) |> 
+  tab_footnote(
+  footnote = paste(
+    "Hip fracture status was missing for 26 women who died;",
+    "their deaths are included in all-cause mortality but not",
+    "in either hip fracture subgroup."
+  ),
+  locations = cells_body(
+    columns = outcome,
+    rows = outcome == "All-cause mortality"
+  )
+) |>
+  opt_footnote_marks(marks = c("*", "†", "‡"))
+
+table2
+
+
+```
+
+Note, in total there were 38 participants missing Hip fracture statuse, 26 were died and 12 were censored at the last visit.
+
+## Figure 1. kaplan-Meier plot
+
+```{r Kaplan-Meir, fig.width=11, fig.height=8, out.width="100%", fig.align="center", dpi=144}
+
+# 1. Calculate baseline contrast sensitivity percentile cutoffs
+cs_cutoffs <- quantile(
+  frac_vision$V1CSAVG,
+  probs = c(0.05, 0.35, 0.65, 0.95),
+  na.rm = TRUE
+)
+print(cs_cutoffs)
+
+# Check that the cutoffs define five distinct groups
+stopifnot(
+  all(is.finite(cs_cutoffs)),
+  all(diff(cs_cutoffs) > 0)
+)
+
+group_labels <- c(
+  "<5th",
+  "5th–<35th",
+  "35th–<65th",
+  "65th–95th",
+  ">95th"
+)
+
+# 2. Prepare data and convert days to years
+km_data <- frac_vision %>%
+  filter(
+    is.finite(V1CSAVG),
+    is.finite(V1HIPF),
+    !is.na(V1HIPI),
+    V1HIPF >= 0
+  ) %>%
+  mutate(
+    followup_years = V1HIPF / 365.25,
+    CS_group = case_when(
+      V1CSAVG < cs_cutoffs[1] ~ group_labels[1],
+      V1CSAVG < cs_cutoffs[2] ~ group_labels[2],
+      V1CSAVG < cs_cutoffs[3] ~ group_labels[3],
+      V1CSAVG <= cs_cutoffs[4] ~ group_labels[4],
+      V1CSAVG > cs_cutoffs[4] ~ group_labels[5]
+    ),
+    CS_group = factor(CS_group, levels = group_labels)
+  ) |> 
+  mutate(
+    hip_event = case_when(
+      as.character(V1HIPI) == "No hip fracture" ~ 0L,
+      as.character(V1HIPI) == "Hip fracture"    ~ 1L,
+      TRUE ~ NA_integer_
+    )
+  )
+
+sum(is.na(frac_vision$V1CSAVG))
+sum(is.na(frac_vision$V1HIPF))
+
+
+km_data %>%
+  filter(!is.na(V1CSAVG), is.na(CS_group)) %>% # check if there are rows where contrast sensitivity (V1CSAVG) is available, but its group (CS_group) is missing.
+  select(V1CSAVG, CS_group) |> nrow()          # 0 is good
+
+# Group sizes, including any unassigned values
+table(km_data$CS_group, useNA = "always")
+table(km_data$hip_event, useNA = "always")
+
+
+km_data <- km_data |> filter(!is.na(hip_event))
+
+# Verify conversion
+table(km_data$hip_event, useNA = "always")
+stopifnot(!anyNA(km_data$hip_event))
+
+# Update group summary
+group_summary <- km_data %>%
+  group_by(CS_group, .drop = FALSE) %>%   #keeps unused factor levels as groups, even if they have no rows in km_data
+  summarise(
+    Participants = n(),
+    Hip_fractures = sum(hip_event),
+    .groups = "drop"
+  )
+
+print(group_summary)
+
+group_labels <- c(
+  "Below 5th",
+  "5th to below 35th",
+  "35th to below 65th",
+  "65th to 95th",
+  "Above 95th"
+)
+
+# Rename the existing factor levels, preserving group assignments
+levels(km_data$CS_group) <- group_labels
+
+# Refit with the updated labels. Here, median means the estimated time by which 50% of participants have experienced hip fracture. It does not mean median follow-up time.
+km_fit <- survfit(
+  Surv(followup_years, hip_event) ~ CS_group,
+  data = km_data
+)
+
+# Create plot and risk table
+km_plot <- ggsurvplot(
+  fit = km_fit,
+  data = km_data,
+  
+  risk.table = TRUE,
+  risk.table.title = "Number at risk",
+  risk.table.height = 0.30,
+  risk.table.col = "strata",
+  risk.table.y.text = TRUE,
+  risk.table.y.text.col = FALSE,
+  risk.table.fontsize = 3.5,
+  
+  conf.int = FALSE,
+  pval = "Log-rank test: P < .001",
+  pval.method = TRUE,
+  censor = TRUE,
+  censor.size = 2,
+  
+  break.time.by = 5,
+  xlab = "Follow-up time (years)",
+  ylab = "Hip fracture–free survival probability",
+  title = "Figure 1. Hip Fracture–Free Survival by Baseline Contrast Sensitivity",
+  
+  legend.title = "Contrast sensitivity percentile",
+  legend.labs = group_labels,
+  legend = "top",
+  palette = c(
+    "#D73027", "#FC8D59", "#7570B3", "#4575B4", "#1B7837"
+  ),
+  
+  ggtheme = theme_classic(base_size = 12),
+  tables.theme = theme_cleantable(),
+  font.legend = c(9, "plain", "black")
+)
+
+
+km_plot$plot <- km_plot$plot +
+  labs(
+    caption = paste(
+      "Missing data: hip fracture status (n = 38);",
+      "baseline contrast sensitivity (n = 81);",
+      "hip fracture follow-up time (n = 1).",
+      "Deaths were censored."
+    )
+  ) +
+  theme(
+    plot.caption = element_text(
+      size = 9,
+      hjust = 0,
+      margin = margin(t = 10)
+    )
+  )
+
+print(km_plot)
+
+
+jpeg(
+  filename = "KM_contrast_sensitivity_5groups.jpg",
+  width = 11,
+  height = 8,
+  units = "in",
+  res = 600,
+  quality = 100
+)
+
+print(km_plot)
+
+dev.off()
+
+```
+
+## Regular unadjust Cox model
+
+```{r}
+
+## Unadjusted Cox model, regular model
+
+frac_vision$hip_event <- ifelse(
+  is.na(frac_vision$V1HIPI), NA_integer_,
+  as.integer(frac_vision$V1HIPI == "Hip fracture") # creat hip_event to 0, 1
+)
+#table(frac_vision$hip_event)
+cox_unadj<-coxph(Surv(V1HIPF,hip_event)~V1CSAVG,data=frac_vision,x=TRUE) # x=TRUE, saves the model’s design matrix inside the fitted model object.
+
+summary(cox_unadj)
+
+```
+
+## Ph assumption test for unadjusted regular model
+
+```{r}
+
+ph_test <- cox.zph(cox_unadj)  #Proportional hazards assumption test
+
+print(ph_test) 
+
+```
+
+Since p \< 0.0001, the proportional hazards assumption was violated
+
+## eFigure 1. Plot Schoenfeld residuals for the un-adjusted Cox model
+
+```{r}
+
+ # Extract PH test results for contrast sensitivity
+cs_test <- ph_test$table["V1CSAVG", ]
+
+p_text <- if (cs_test["p"] < 0.001) {
+  "P < .001"
+} else {
+  sprintf("P = %.3f", cs_test["p"])
+}
+
+test_label <- sprintf(
+  "Schoenfeld residual test: Chi-square = %.2f, df = %d, %s",
+  cs_test["chisq"],
+  as.integer(cs_test["df"]),
+  p_text
+)
+
+# Function used for both display and saving
+plot_ph <- function() {
+  
+  old_par <- par(no.readonly = TRUE)
+  on.exit(par(old_par))
+  
+  par(mar = c(5, 5, 5, 2) + 0.1)
+  
+  # Plot scaled Schoenfeld residuals
+  plot(
+    ph_test,
+    var = "V1CSAVG",
+    resid = TRUE,
+    se = TRUE,
+    xlab = "Follow-up time (days)",
+    ylab = "Coefficient for baseline contrast sensitivity",
+    main = ""
+  )
+  
+  title(
+    main = "Proportional Hazards Assessment",
+    line = 3
+  )
+  
+  # Add PH test results above the plotting area
+  mtext(
+    test_label,
+    side = 3,
+    line = 1,
+    cex = 0.85
+  )
+  
+  # Add the constant fitted Cox coefficient
+  abline(
+    h = unname(coef(cox_unadj)["V1CSAVG"]),
+    col = "red",
+    lty = 2,
+    lwd = 2
+  )
+  
+  legend(
+    "topright",
+    legend = "Constant Cox coefficient",
+    col = "red",
+    lty = 2,
+    lwd = 2,
+    bty = "n",
+    cex = 0.85
+  )
+}
+plot_ph()
+
+
+tiff(
+  filename = "Figure_PH_Contrast_Sensitivity.tiff",
+  width = 7,
+  height = 5,
+  units = "in",
+  res = 600,
+  compression = "lzw",
+  bg = "white"
+)
+
+# Display in RStudio
+
+
+dev.off()
+  
+```
+
+## Prepare data for piecewise analysis: \<10 years and ≥10 years of follow-up
+
+```{r}
+## prepare the dataset
+  
+hip_split <- survSplit(
+    Surv(V1HIPF, hip_event) ~ .,
+    data = frac_vision,
+    cut = 10 * 365.25,
+    start = "tstart",
+    end = "tstop",
+    event = "hip_event",
+    episode = "follow_period"
+  )
+  
+  hip_split <- hip_split |>
+    mutate(
+      follow_period = factor(
+        follow_period,
+        levels = c(1, 2),
+        labels = c("<10 years", "10+ years")
+      ),
+      
+      # Period-specific contrast-sensitivity variables
+      CS_before10 = if_else(
+        follow_period == "<10 years",
+        V1CSAVG,
+        0
+      ),
+      
+      CS_after10 = if_else(
+        follow_period == "10+ years",
+        V1CSAVG,
+        0
+      )
+    )
+  
+  hip_split |>
+    group_by(follow_period) |>
+    summarise(
+      intervals = n(),
+      participants = n_distinct(ID),
+      hip_fractures = sum(hip_event == 1, na.rm = TRUE),
+      .groups = "drop"
+    )
+  
+```
+
+## unadjust piecewise Cox
+
+```{r}
+cox_unadj_piecewise <- coxph(
+    Surv(tstart, tstop, hip_event) ~
+      CS_before10 +
+      CS_after10,
+    data = hip_split,
+    x = TRUE
+  )
+summary(cox_unadj_piecewise)
+
+```
+
+Note that the coefficient and hazard ratio shown here correspond to a 1-point increase in contrast sensitivity. In the manuscript, we report hazard ratios per 10-point increase, calculated by multiplying the coefficient and its standard error by 10 before exponentiation.
+
+## Check PH assumption for the unadjusted piecewise Cox model
+
+```{r}
+
+cox.zph(cox_unadj_piecewise)
+
+```
+
+All good.
+
+## Model 2
+
+Adjust p\<0.05 covariates in table 1. Age, cataract, BMI, Acuity, Fall, Fx after 50, MMSE, Lifetime alcohol use, Time to complete 5 chair stands, Grip strenght, walk speed, estrogen use.
+
+### Check PH assumption for model 2
+
+```{r}
+## Model 2
+
+cox_adj_m2<-coxph(Surv(V1HIPF,hip_event)~V1CSAVG+
+                            age_group+
+                            V1CAT+
+                            V1BMI+
+                            V1ACCORR+
+                            V1FALL+
+                            V1FX50+
+                            V1SHT3MS+ 
+                            V1LIFDRY_Z+
+                            V1CHRTM+
+                            V1GRPAVG +
+                            V1WLKSPD+
+                            V1OESUSE+
+                            V1THIUSE +
+                            V1CAUSE
+                            ,
+                            data=frac_vision)
+
+summary(cox_adj_m2)
+
+ph_test_m2 <- cox.zph(
+  cox_adj_m2,
+  terms     = TRUE,
+  singledf  = FALSE
+)
+ph_test_m2
+
+```
+
+## Supplementary eTable 1
+
+```{r}
+
+# 2. Prepare the PH test table
+ph_labels <- c(
+  V1CSAVG = "Baseline contrast sensitivity",
+  age_group = "Age group",
+  V1CAT = "Cataract status",
+  V1BMI = "Body mass index",
+  V1ACCORR = "Corrected visual acuity",
+  V1FALL = "Falls in the past 12 months",
+  V1FX50 = "Fracture after age 50",
+  V1SHT3MS = "Short MMSE score",
+  V1LIFDRY_Z = "Lifetime alcohol use, per SD",
+  V1CHRTM = "Time to complete 5 chair stands",
+  V1GRPAVG = "Grip strength",
+  V1WLKSPD = "Walking speed",
+  V1OESUSE = "Oral estrogen use",
+  V1THIUSE = "Thiazide use",
+  V1CAUSE = "Calcium supplement use",
+  GLOBAL = "Global test"
+)
+
+ph_m2_data <- data.frame(
+  term = rownames(ph_test_m2$table),
+  chisq = ph_test_m2$table[, "chisq"],
+  df = ph_test_m2$table[, "df"],
+  p = ph_test_m2$table[, "p"],
+  row.names = NULL
+) |>
+  mutate(
+    variable = unname(ph_labels[term]),
+    variable = coalesce(variable, term),
+    p_display = if_else(
+      p < 0.001,
+      "<.001",
+      sub("^0", "", sprintf("%.3f", p))
+    )
+  )
+
+
+# 3. Create and display the gt table
+ph_table_m2 <- ph_m2_data |>
+  select(variable, chisq, df, p_display) |>
+  gt() |>
+  tab_header(
+    title = "eTable 1. Proportional hazards assumption Tests (full follow-up period) for model 2"
+      ) |>
+  cols_label(
+    variable = "Variable",
+    chisq = html("&chi;<sup>2</sup>"),
+    df = "df",
+    p_display = "P value"
+  ) |>
+  fmt_number(columns = chisq, decimals = 2) |>
+  fmt_number(columns = df, decimals = 0) |>
+  cols_align(
+    align = "left",
+    columns = variable
+  ) |>
+  cols_align(
+    align = "center",
+    columns = c(chisq, df, p_display)
+  ) |>
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(
+      rows = variable == "Global test"
+    )
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "Schoenfeld residual tests using the Kaplan–Meier",
+      "time transformation. Categorical covariates were",
+      "tested jointly across their coefficients.",
+      "Small P values indicate evidence against",
+      "the proportional hazards assumption."
+    )
+  ) |>
+  tab_options(
+    heading.align = "left",
+    table.font.size = 14
+  )
+
+ph_table_m2
+
+# Save table in the current working directory
+# gtsave(
+#   ph_table_m2,
+#   filename = "PH_table_Model2_full_followup.html"
+# )
+```
+
+The proportional hazards tests indicated that the assumption was violated for contrast sensitivity. We therefore fitted a piecewise Cox model with separate contrast sensitivity coefficients for \<10 and ≥10 years of follow-up, stratified by age group and history of fracture after age 50, and included time-varying coefficients for time to complete five chair stands, grip strength, and walking speed.
+
+### Partially adjusted pecewise Cox model (model 2)
+
+```{r}
+# Time transformation:
+# t is the event time in days since baseline.
+# Center at 10 years so the original covariate coefficients represent their effects at 10 years.
+time_linear <- function(x, t, ...) {
+  x * (t / 365.25 - 10)
+}
+
+cox_piecewise_m2 <- coxph(
+  Surv(tstart, tstop, hip_event) ~
+    CS_before10 +
+    CS_after10 +
+    strata(age_group) +
+    V1CAT +
+        V1BMI +
+    V1ACCORR +
+    V1FALL +
+    strata(V1FX50) +
+    V1OESUSE+
+    V1SHT3MS +
+    V1LIFDRY_Z +
+    V1CHRTM +
+    V1GRPAVG +
+    V1WLKSPD +
+    V1THIUSE +
+    V1CAUSE +
+    tt(V1CHRTM) +
+    tt(V1GRPAVG) +
+    tt(V1WLKSPD),
+  data = hip_split,
+  tt = list(
+    time_linear,
+    time_linear,
+    time_linear
+  ),
+  ties = "efron",
+  x = TRUE
+)
+
+summary(cox_piecewise_m2)
+
+```
+
+Note that the coefficient and hazard ratio shown here correspond to a 1-point increase in contrast sensitivity. In the manuscript, we report hazard ratios per 10-point increase, calculated by multiplying the coefficient and its standard error by 10 before exponentiation.
+
+### Assess PH assumpiton for the piecewsie Cox model 2.
+
+```{r}
+cox_m2_base <- cox_piecewise_m2
+
+# Extended model: allow additional time dependence within both periods
+cox_m2_cs_time <- update(
+  cox_m2_base,
+  . ~ . + tt(CS_before10) + tt(CS_after10),
+  tt = list(
+    time_linear,  # Chair stand time
+    time_linear,  # Grip strength
+    time_linear,  # Walking speed
+    time_linear,  # Contrast sensitivity: <10 years
+    time_linear   # Contrast sensitivity: ≥10 years
+  )
+)
+
+# Joint likelihood ratio test for the two additional terms
+ll_base <- logLik(cox_m2_base)
+ll_extended <- logLik(cox_m2_cs_time)
+
+lrt_chisq <- 2 * (
+  as.numeric(ll_extended) - as.numeric(ll_base)
+)
+
+lrt_df <- attr(ll_extended, "df") - attr(ll_base, "df")
+
+data.frame(
+  test = "Additional contrast sensitivity time dependence",
+  chisq = lrt_chisq,
+  df = lrt_df,
+  p = pchisq(lrt_chisq, df = lrt_df, lower.tail = FALSE)
+)
+
+# Individual Wald tests, conditional on both time interactions
+summary(cox_m2_cs_time)$coefficients[
+  c("tt(CS_before10)", "tt(CS_after10)"),
+  ,
+  drop = FALSE
+]
+```
+
+Ok, all good.
+
+## Model 3
+
+```{r}
+cox_adj_m3<-coxph(Surv(V1HIPF,hip_event)~
+                    V1CSAVG+
+                    age_group+
+                    V1CAT+
+                    V1BMI+
+                    V1ACCORR+
+                    V1GLAS+
+                    V1FALL+
+                    V1FX50+
+                    V1SHT3MS+ 
+                    V1EDUC+
+                    V1SMOKE+
+                    V1LIFDRY_Z+
+                    V1EXER+
+                    V1TTLFWT_Z+
+                    V1CHRTM+
+                    V1GRPAVG +
+                    V1WLKSPD+
+                    V1OESUSE+
+                    V1STRUSE+
+                    V1SZUSE+
+                    V1THIUSE +
+                    V1THYUSE +
+                    V1VTDUSE +
+                    V1CAUSE +
+                    V1LNBNZ+
+                    V1ANTDEP+
+                     V1COMP2+
+                    charlson
+                  ,
+                  data=frac_vision)
+
+summary(cox_adj_m3)
+
+```
+
+### PH test for model 3 eTable 2
+
+```{r}
+ph_test_m3 <- cox.zph(
+  cox_adj_m3,
+  terms     = TRUE,
+  singledf  = FALSE
+)
+
+
+# Variable labels
+ph_labels_m3 <- c(
+  V1CSAVG = "Baseline contrast sensitivity",
+  age_group = "Age group",
+  V1CAT = "Cataract status",
+  V1BMI = "Body mass index",
+  V1ACCORR = "Corrected visual acuity",
+  V1GLAS = "Glasses use",
+  V1FALL = "Falls in the past 12 months",
+  V1FX50 = "Fracture after age 50",
+  V1SHT3MS = "Short MMSE score",
+  V1EDUC = "Education, years",
+  V1SMOKE = "Smoking status",
+  V1LIFDRY_Z = "Lifetime alcohol use, per SD",
+  V1EXER ="Take walks for exercise",
+  V1TTLFWT_Z =
+    "Intensity-weighted lifetime physical activity, per SD",
+  V1CHRTM = "Time to complete 5 chair stands",
+  V1GRPAVG = "Grip strength",
+  V1WLKSPD = "Walking speed",
+  V1OESUSE ="Oral estrogen use",
+  V1STRUSE ="Steroid pills use",
+  V1LNBNZ="Long-acting benzodiazepine use in the past 12 months",
+  V1SZUSE="Seizure medication use",
+  
+  V1THIUSE ="Thiazide use", 
+  V1THYUSE = "Thyroid hormones use",  
+  V1VTDUSE= "Vitamin D use",
+  V1CAUSE= "Calcium supplement use",
+  
+  V1ANTDEP="Taken antidepressants in the past 12 months",
+  V1COMP2="Self-rated overall health",
+  charlson = "Comorbidity score",
+  GLOBAL = "Global test"
+)
+
+# Extract test results
+ph_m3_data <- data.frame(
+  term = rownames(ph_test_m3$table),
+  chisq = ph_test_m3$table[, "chisq"],
+  df = ph_test_m3$table[, "df"],
+  p = ph_test_m3$table[, "p"],
+  row.names = NULL
+) |>
+  mutate(
+    variable = unname(ph_labels_m3[term]),
+    variable = coalesce(variable, term),
+    p_display = if_else(
+      p < 0.001,
+      "<.001",
+      sub("^0", "", sprintf("%.3f", p))
+    )
+  )
+
+# Create gt table
+ph_table_m3 <- ph_m3_data |>
+  select(variable, chisq, df, p_display) |>
+  gt() |>
+  tab_header(
+    title = "eTable 2. Proportional hazards assumption Tests (full follow-up period) for model 3"
+    ) |>
+  cols_label(
+    variable = "Variable",
+    chisq = html("&chi;<sup>2</sup>"),
+    df = "df",
+    p_display = "P value"
+  ) |>
+  fmt_number(
+    columns = chisq,
+    decimals = 2
+  ) |>
+  fmt_number(
+    columns = df,
+    decimals = 0
+  ) |>
+  cols_align(
+    align = "left",
+    columns = variable
+  ) |>
+  cols_align(
+    align = "center",
+    columns = c(chisq, df, p_display)
+  ) |>
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(
+      rows = variable == "Global test"
+    )
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "Schoenfeld residual tests using the Kaplan–Meier",
+      "time transformation. Categorical covariates were",
+      "tested jointly across their coefficients.",
+      "Small P values indicate evidence against",
+      "the proportional hazards assumption."
+    )
+  ) |>
+  tab_options(
+    heading.align = "left",
+    table.font.size = 14,
+    data_row.padding = px(5)
+  )
+
+ph_table_m3
+
+# Save an HTML copy in the current working directory
+gtsave(
+  ph_table_m3,
+  filename = "PH_table_Model3_full_followup.html"
+)
+
+
+
+```
+
+The proportional hazards tests showed a similar pattern to those for Model 2, indicating that the proportional hazards assumption was violated for contrast sensitivity. We therefore fitted a piecewise Cox model with separate contrast sensitivity coefficients for \<10 and ≥10 years of follow-up. We also stratified by age group and history of fracture after age 50 and included time-varying coefficients for time to complete five chair stands, grip strength, and walking speed.
+
+## Piecewise model for model3
+
+```{r}
+
+cox_piecewise_m3 <- coxph(
+  Surv(tstart, tstop, hip_event) ~
+    CS_before10 +
+    CS_after10 +
+    strata(age_group) +
+    V1CAT +
+    V1BMI +
+    V1ACCORR +
+    V1GLAS +
+    V1FALL +
+    strata(V1FX50) +
+    V1SHT3MS +
+    V1EDUC +
+    V1SMOKE +
+    V1EXER +
+    V1LIFDRY_Z +
+    V1TTLFWT_Z +
+    V1CHRTM +
+    V1GRPAVG +
+    V1WLKSPD +
+    V1OESUSE +
+    V1STRUSE +
+    V1SZUSE +
+    
+     V1THIUSE +
+     V1THYUSE +
+     V1VTDUSE +
+      V1CAUSE +
+
+    V1LNBNZ +
+    V1ANTDEP +
+    V1COMP2 +
+    charlson +
+    tt(V1CHRTM) +
+    tt(V1GRPAVG) +
+    tt(V1WLKSPD),
+  data = hip_split,
+  tt = list(
+    time_linear,
+    time_linear,
+    time_linear
+  ),
+  ties = "efron",
+  x = TRUE
+)
+
+summary(cox_piecewise_m3)
+```
+
+### Check PH assumption for fully adjusted piecewise Cox model (model 3)
+
+```{r}
+
+cox_m3_base <- cox_piecewise_m3
+
+# Extended model: allow additional time dependence within both periods
+cox_m3_cs_time <- update(
+  cox_m3_base,
+  . ~ . + tt(CS_before10) + tt(CS_after10),
+  tt = list(
+    time_linear,  # Chair stand time
+    time_linear,  # Grip strength
+    time_linear,  # Walking speed
+    time_linear,  # Contrast sensitivity: <10 years
+    time_linear   # Contrast sensitivity: ≥10 years
+  )
+)
+
+# Joint likelihood ratio test for the two additional terms
+ll_base <- logLik(cox_m3_base)
+ll_extended <- logLik(cox_m3_cs_time)
+
+lrt_chisq <- 2 * (
+  as.numeric(ll_extended) - as.numeric(ll_base)
+)
+
+lrt_df <- attr(ll_extended, "df") - attr(ll_base, "df")
+
+data.frame(
+  test = "Additional contrast sensitivity time dependence",
+  chisq = lrt_chisq,
+  df = lrt_df,
+  p = pchisq(lrt_chisq, df = lrt_df, lower.tail = FALSE)
+)
+
+# Individual Wald tests, conditional on both time interactions
+summary(cox_m3_cs_time)$coefficients[
+  c("tt(CS_before10)", "tt(CS_after10)"),
+  ,
+  drop = FALSE
+]
+
+```
+
+Ok, all good.
+
+## Helper function to make table labels
+
+```{r}
+
+# For variable name
+
+label_fg_term <- function(term) {
+  
+  # This function labels one coefficient at a time.
+  labels <- c(
+    CS_before10 =
+      "Contrast sensitivity, <10 years (per 10 points)",
+    CS_after10 =
+      "Contrast sensitivity, ≥10 years (per 10 points)",
+    
+    
+CSL_before10 =
+      "Low spatial frequency contrast sensitivity, <10 years (per SD)",
+ CSL_after10 =
+      "Low spatial frequency contrast sensitivity, ≥10 years (per 10 points)",   
+    
+ 
+     
+  CSH_before10 =
+      "High spatial frequency contrast sensitivity, <10 years (per SD)",
+ CSH_after10 =
+      "High spatial frequency contrast contrast sensitivity, ≥10 years (per SD)",   
+ 
+ 
+    V1BMI =
+      "Body mass index",
+    V2BMI =
+      "Body mass index",
+    V1CAT =
+      "Cataract, yes",
+    
+    V1ACCORR =
+      "Corrected visual acuity score",
+    V2ACCORR =
+      "Corrected visual acuity score",
+    
+    V1SHT3MS =
+      "Short MMSE score",
+    V1EDUC =
+      "Education, years",
+    
+
+    
+    V1LIFDRY_Z =
+      "Lifetime alcohol use, per SD",
+    V1TTLFWT_Z =
+      "Intensity-weighted lifetime physical activity, per SD",
+    V1CHRTM =
+      "Time to complete 5 chair stands, s",
+    V2CHRTM =
+      "Time to complete 5 chair stands, s",    
+    V1GRPAVG =
+      "Grip strength, kg",
+    V2GRPAVG =
+      "Grip strength, kg",
+    
+    V1WLKSPD =
+      "Walking speed, m/s",
+    
+    V2WLKSPD =
+      "Walking speed, m/s",    
+    
+    
+    charlson =
+      "Comorbidity score",
+    
+    V2FND=
+      "Femoral neck BMD at visit 2",
+    
+    
+    "tt(V1CHRTM)" =
+      "Chair stand time × follow-up time",
+    "tt(V1GRPAVG)" =
+      "Grip strength × follow-up time",
+    "tt(V1WLKSPD)" =
+      "Walking speed × follow-up time",
+    
+    "tt(V2CHRTM)" =
+      "Time to complete 5 chair stands × follow-up time",
+    "tt(V2GRPAVG)" =
+      "Grip strength × follow-up time",
+    "tt(V2WLKSPD)" =
+      "Walking speed × follow-up time",
+  
+    
+    "tt(V2FND)" =
+      "Femoral neck BMD × follow-up time"
+  )
+  
+  if (term %in% names(labels)) {
+    return(unname(labels[term]))
+  }
+  
+  # Factor coefficient prefixes and their labels
+  factor_labels <- c(
+    age_group = "Age group: ",
+    V1CAT = "Cataract: ",
+    V1GLAS = "Glasses use: ",
+    V1FALL = "Fall during the previous 12 months: ",
+    V2FALL = "Fall during the previous 12 months: ",
+    V1FX50 = "Fracture after age 50: ",
+    V1SMOKE = "Smoking status: ",
+    V1EXER ="Take walks as exercise: ",
+    
+    V1OESUSE = "Oral estrogen use: ",
+    V1STRUSE = "Steroid pills use: ",
+    V1SZUSE  = "Seizure medication use: ",
+    
+    V1THIUSE = "Thiazide use: ",
+    V1THYUSE = "Thyroid hormones use: ",
+    V1VTDUSE  = "Vitamin D use: ",
+    V1CAUSE  = "Calcium supplement use: ",
+    
+    V1LNBNZ  = "Long-acting benzodiazepine use in the past 12 months: ",
+    V1ANTDEP = "Taken antidepressants in the past 12 months: ",
+    V1COMP2="Self rated overall health: "
+  )
+  
+  for (prefix in names(factor_labels)) {
+    if (startsWith(term, prefix)) {
+      return(paste0(
+        unname(factor_labels[prefix]),
+        substring(term, nchar(prefix) + 1)
+      ))
+    }
+  }
+  
+  # Keep unexpected terms visible for checking
+  term
+}
+
+## For hazard ratio and 95% CI
+
+get_all_cox_coefficients <- function(fit, model_label) {
+  
+  s <- summary(fit)
+  coefficient_table <- s$coefficients
+  
+  terms <- rownames(coefficient_table)
+  beta <- coefficient_table[, "coef"]
+  se <- coefficient_table[, "se(coef)"]
+  p <- coefficient_table[, "Pr(>|z|)"]
+  
+  # Only the two contrast sensitivity terms are rescaled.
+  multiplier <- ifelse(
+    terms %in% c("CS_before10", "CS_after10"),
+    10,
+    1
+  )
+  
+  displayed_terms <- vapply(
+    terms,
+    label_fg_term,
+    character(1),
+    USE.NAMES = FALSE
+  )
+  
+  data.frame(
+    model = model_label,
+    variable = displayed_terms,
+    # coefficient = sprintf(
+    #   "%.4f",
+    #   multiplier * beta
+    # ),
+    # se = sprintf(
+    #   "%.4f",
+    #   multiplier * se
+    # ),
+    hr_ci = sprintf(
+      "%.3f (%.3f–%.3f)",
+      exp(multiplier * beta),
+      exp(multiplier * (beta - 1.96 * se)),
+      exp(multiplier * (beta + 1.96 * se))
+    ),
+    p_display = ifelse(
+      p < 0.001,
+      "<.001",
+      sprintf("%.3f", p)
+    ),
+    row.names = NULL
+  )
+}
+
+```
+
+## Table 3
+
+```{r}
+# ============================================================
+# Table 3: participants, events, and CS HRs per 10 points
+# ============================================================
+
+# Count from hip_split before the internal expansion for tt().
+get_period_counts <- function(fit, model_label) {
+
+  # Includes outcome, exposure, covariates, and strata variables.
+  required_vars <- unique(c("ID", "follow_period", all.vars(formula(fit))))
+
+  analysis_data <- hip_split[
+    complete.cases(hip_split[, required_vars, drop = FALSE]),
+    ,
+    drop = FALSE
+  ]
+
+  # Exclude invalid survival intervals.
+  analysis_data <- analysis_data |>
+    filter(tstop > tstart)
+
+  counts <- analysis_data |>
+    mutate(
+      period = if_else(
+        follow_period == "<10 years",
+        "<10 years",
+        "≥10 years"
+      )
+    ) |>
+    group_by(period) |>
+    summarise(
+      participants = n_distinct(ID),
+      events = sum(hip_event == 1),
+      .groups = "drop"
+    )
+
+  counts <- tibble(
+    period = c("<10 years", "≥10 years")
+  ) |>
+    left_join(counts, by = "period") |>
+    mutate(
+      across(c(participants, events), ~ replace_na(.x, 0L))
+    )
+
+  # Check that total events match the fitted model.
+  if (sum(counts$events) != fit$nevent) {
+    stop(
+      "Event counts do not match the fitted model for ",
+      model_label,
+      ". Check that hip_split has not changed since fitting."
+    )
+  }
+
+  counts
+}
+
+get_cs_results <- function(fit, model_label) {
+
+  s <- summary(fit)
+  cs_terms <- c("CS_before10", "CS_after10")
+
+  if (!all(cs_terms %in% rownames(s$coefficients))) {
+    stop("Missing CS_before10 or CS_after10 in ", model_label)
+  }
+
+  beta <- s$coefficients[cs_terms, "coef"]
+  se <- s$coefficients[cs_terms, "se(coef)"]
+  p <- s$coefficients[cs_terms, "Pr(>|z|)"]
+
+  results <- tibble(
+    model = model_label,
+    period = c("<10 years", "≥10 years"),
+    hr = exp(10 * beta),
+    lower = exp(10 * (beta - 1.96 * se)),
+    upper = exp(10 * (beta + 1.96 * se)),
+    p = p
+  )
+
+  results |>
+    left_join(
+      get_period_counts(fit, model_label),
+      by = "period"
+    )
+}
+
+# ============================================================
+# Prepare table data
+# ============================================================
+
+table3_data <- bind_rows(
+  get_cs_results(
+    cox_unadj_piecewise,
+    "Model 1: unadjusted"
+  ),
+  get_cs_results(
+    cox_piecewise_m2,
+    "Model 2: partially adjusted"
+  ),
+  get_cs_results(
+    cox_piecewise_m3,
+    "Model 3: fully adjusted"
+  )
+) |>
+  mutate(
+    hr_ci = sprintf(
+      "%.3f (%.3f–%.3f)",
+      hr, lower, upper
+    ),
+    p_display = if_else(
+      p < 0.001,
+      "<.001",
+      sprintf("%.3f", p)
+    )
+  ) |>
+  select(
+    model, period, participants, events, hr_ci, p_display
+  ) |>
+  pivot_wider(
+    names_from = period,
+    values_from = c(participants, events, hr_ci, p_display),
+    names_glue = "{.value}_{period}"
+  ) |>
+  select(
+    model,
+    `participants_<10 years`,
+    `events_<10 years`,
+    `hr_ci_<10 years`,
+    `p_display_<10 years`,
+    `participants_≥10 years`,
+    `events_≥10 years`,
+    `hr_ci_≥10 years`,
+    `p_display_≥10 years`
+  )
+
+# ============================================================
+# Format table
+# ============================================================
+
+table3 <- table3_data |>
+  gt() |>
+  tab_header(
+    title = paste(
+      "Table 3. Association Between Contrast",
+      "Sensitivity and Hip Fracture: Complete-Case Piecewise Cox Analyses"
+    )
+  ) |>
+  cols_label(
+    model = "Model",
+    `participants_<10 years` = "Complete cases",
+    `events_<10 years` = "Events, No.",
+    `hr_ci_<10 years` = "HR (95% CI)",
+    `p_display_<10 years` = "P value",
+    `participants_≥10 years` = "Complete cases",
+    `events_≥10 years` = "Events, No.",
+    `hr_ci_≥10 years` = "HR (95% CI)",
+    `p_display_≥10 years` = "P value"
+  ) |>
+  tab_spanner(
+    label = "Follow-up <10 years",
+    columns = c(
+      `participants_<10 years`,
+      `events_<10 years`,
+      `hr_ci_<10 years`,
+      `p_display_<10 years`
+    )
+  ) |>
+  tab_spanner(
+    label = "Follow-up ≥10 years",
+    columns = c(
+      `participants_≥10 years`,
+      `events_≥10 years`,
+      `hr_ci_≥10 years`,
+      `p_display_≥10 years`
+    )
+  ) |>
+  fmt_number(
+    columns = c(
+      `participants_<10 years`,
+      `events_<10 years`,
+      `participants_≥10 years`,
+      `events_≥10 years`
+    ),
+    decimals = 0,
+    use_seps = FALSE
+  ) |>
+  cols_align(
+    align = "left",
+    columns = model
+  ) |>
+  cols_align(
+    align = "center",
+    columns = -model
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "HRs are per 10-point higher baseline",
+      "contrast sensitivity score."
+    )
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "Complete cases are unique women with complete information contributing follow-up",
+      "within each period; events are hip fractures.",
+      "Women may contribute to both periods.",
+      "Each model uses complete cases for its included variables."
+    )
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "Model 2: adjusted for cataract status, BMI, visual acuity,",
+      "baseline falls, short MMSE score,calcium supplement use,",
+      "time to complete 5 chair stands, grip strength, and walking speed.",
+      "The model was stratified by age group and history of fracture",
+      "after age 50 and included time-varying coefficients for",
+      "chair stand time, grip strength, and walking speed."
+    )
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "Model 3: additionally adjusted for glasses use, take walk for exercise, education,",
+      "steroid pills use, thyroid hormones use, vitamin D use, seizure medication use, long-acting benzodiazepine use in the past 12 month,", "taken antidepressants in the past 12 month, ",
+      "smoking status, intensity-weighted lifetime physical activity, self rated overall health",
+      "and Comorbidity score."
+    )
+  )|> 
+  tab_source_note(
+        source_note ="Detailed model results were provided in supplementary eTable 3."
+        )
+
+table3
+
+
+```
+
+## Supplementary eTable 3 Detailed Results From Unadjusted, Partially Adjusted, and Fully Adjusted Piecewise Cox Regression Models for Hip Fracture
+
+## eTable 3
+
+```{r}
+
+# Supplementary table 3: ALL coefficients in Models 1–3
+
+supplement_data <- bind_rows(
+  get_all_cox_coefficients(
+    cox_unadj_piecewise,
+    "Model 1: unadjusted"
+  ),
+  get_all_cox_coefficients(
+    cox_piecewise_m2,
+    "Model 2: partially adjusted"
+  ),
+  get_all_cox_coefficients(
+    cox_piecewise_m3,
+    "Model 3: fully adjusted"
+  )
+)
+
+rownames(supplement_data) <- NULL
+
+supplement_table3 <- supplement_data |>
+  gt(
+    groupname_col = "model",
+    rowname_col = NULL
+  ) |>
+  tab_header(
+    title = "eTable 3. Detailed Results From Unadjusted, Partially Adjusted, and Fully Adjusted Piecewise Cox Regression Models for Hip Fracture"
+      ) |>
+  cols_label(
+    variable = "Variable",
+    # coefficient = "Coefficient",
+    # se = "SE",
+    hr_ci = "HR (95% CI)",
+    p_display = "P value"
+  ) |>
+  cols_align(
+    align = "left",
+    columns = variable
+  ) |>
+  cols_align(
+    align = "center",
+    columns = c(
+     hr_ci, p_display
+    )
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "Contrast sensitivity coefficients and HRs are per",
+      "10-point higher baseline score. Other continuous-variable",
+      "estimates are per one unit of their modelled scale.",
+      "Variables used only for stratification have no coefficient",
+      "and are therefore not listed."
+    )
+  )
+
+supplement_table3
+
+```
+
+## Figure 2 Spline analysis
+
+```{r}
+library(survival)
+library(Hmisc)
+library(dplyr)
+library(ggplot2)
+
+
+
+# ============================================================
+# 1. Shared reference, spline knots, and time transformation
+# ============================================================
+
+# frac_vision should have one row per participant.
+cs_reference <- mean(
+  frac_vision$V1CSAVG,
+  na.rm = TRUE
+)
+
+cs_knots <- unname(
+  quantile(
+    frac_vision$V1CSAVG,
+    probs = c(0.05, 0.35, 0.65, 0.95),
+    na.rm = TRUE
+  )
+)
+
+if (anyDuplicated(cs_knots)) {
+  stop("Spline knots are not distinct. Review the score distribution.")
+}
+
+print(cs_knots)
+
+# Time-varying coefficient:
+# beta(t) = beta_main + beta_tt * follow-up time in years
+#
+# t is the event time in the risk set, not each participant's
+# final follow-up time.
+tt_years <- function(x, t, ...) {
+  x * (t / 365.25)
+}
+
+# All input times must be in days from baseline.
+# For hip_after10, retain the original baseline time scale;
+# do not reset tstart/tstop to zero at 10 years.
+
+model_vars <- c(
+  "tstart", "tstop", "hip_event", 
+  "V1CSAVG",
+  "age_group", 
+  "V1CAT",
+  "V1BMI",
+  "V1ACCORR",
+  "V1GLAS",
+  "V1FALL",
+  "V1FX50",
+  "V1SHT3MS", 
+  "V1EDUC", 
+  "V1SMOKE",
+  "V1LIFDRY_Z",
+  "V1EXER",
+  "V1TTLFWT_Z",
+  "V1CHRTM", 
+  "V1GRPAVG",
+  "V1WLKSPD",
+  "V1OESUSE",
+  "V1STRUSE",
+  "V1SZUSE",
+  "V1THIUSE",
+  "V1THYUSE",
+  "V1VTDUSE",
+  "V1CAUSE",
+  "V1LNBNZ",
+  "V1ANTDEP",
+  "V1COMP2",
+  "charlson"
+)
+
+# model_vars: used to check the input data and make sure the linear and spline models use the same complete-case rows.
+# 1. Check for missing columns. setdiff(model_vars, names(data)) finds any required columns that are absent. The function stops and names them.
+# 2. Check for missing values. complete.cases(analysis_data[, model_vars]) keeps only rows with a value in every listed column. For example, a row with missing charlson is excluded from both models, even if V1CSAVG is available.
+
+
+
+
+# ============================================================
+# 2. Model formulas
+# ============================================================
+
+linear_formula <- Surv(tstart, tstop, hip_event) ~
+  V1CSAVG +
+  strata(age_group) +
+    V1CAT +
+    V1BMI +
+    V1ACCORR +
+    V1GLAS +
+    V1FALL +
+    strata(V1FX50) +
+    V1SHT3MS +
+    V1EDUC +
+    V1SMOKE +
+    V1EXER +
+    V1LIFDRY_Z +
+    V1TTLFWT_Z +
+    V1CHRTM +
+    V1GRPAVG +
+    V1WLKSPD +
+    V1OESUSE +
+    V1STRUSE +
+    V1SZUSE +
+  V1THIUSE+
+  V1THYUSE+
+  V1VTDUSE+
+  V1CAUSE+
+    V1LNBNZ +
+    V1ANTDEP +
+    V1COMP2 +
+    charlson +
+    tt(V1CHRTM) +
+    tt(V1GRPAVG) +
+    tt(V1WLKSPD)
+
+
+# Four knots produce three spline basis columns:
+# one linear column and two nonlinear columns.
+#CS_s2 and CS_s3 are two nonlinear terms, CS_s1 is the linear term. For a
+#spline with K knots, there are K-2 nonlinear terms, plus one linear term restricted cubic  
+spline_formula <- Surv(tstart, tstop, hip_event) ~                                                 
+  CS_s1 + CS_s2 + CS_s3 +
+  strata(age_group) +
+    V1CAT +
+    V1BMI +
+    V1ACCORR +
+    V1GLAS +
+    V1FALL +
+    strata(V1FX50) +
+    V1SHT3MS +
+    V1EDUC +
+    V1SMOKE +
+    V1EXER +
+    V1LIFDRY_Z +
+    V1TTLFWT_Z +
+    V1CHRTM +
+    V1GRPAVG +
+    V1WLKSPD +
+    V1OESUSE +
+    V1STRUSE +
+    V1SZUSE +
+  V1THIUSE+
+  V1THYUSE+
+  V1VTDUSE+
+  V1CAUSE+
+  
+    V1LNBNZ +
+    V1ANTDEP +
+    V1COMP2 +
+    charlson +
+    tt(V1CHRTM) +
+    tt(V1GRPAVG) +
+    tt(V1WLKSPD)
+
+# ============================================================
+# 3. Function to fit models, test nonlinearity, and estimate HRs
+# ============================================================
+
+fit_spline_period <- function(data, period_label) {
+
+  missing_vars <- setdiff(model_vars, names(data))
+
+  if (length(missing_vars) > 0) {
+    stop(
+      "Missing variables: ",
+      paste(missing_vars, collapse = ", ")
+    )
+  }
+
+  # Identical complete-case rows for both models
+  analysis_data <- as.data.frame(data)
+  analysis_data <- analysis_data[
+    complete.cases(analysis_data[, model_vars]),
+    ,
+    drop = FALSE
+  ]
+
+  if (nrow(analysis_data) == 0) {
+    stop("No complete cases for ", period_label)
+  }
+
+  if (any(analysis_data$tstop <= analysis_data$tstart)) {
+    stop("Each interval must have tstop > tstart.")
+  }
+
+  if (!all(analysis_data$hip_event %in% c(0, 1))) {
+    stop("hip_event must be coded 0/1.")
+  }
+
+  if (sum(analysis_data$hip_event == 1) == 0) {
+    stop("No hip fracture events for ", period_label)
+  }
+
+  numeric_vars <- c(
+    "V1CSAVG", "V1CHRTM", "V1GRPAVG", "V1WLKSPD"
+  )
+
+  if (!all(vapply(
+    analysis_data[numeric_vars],
+    is.numeric,
+    logical(1) #logical(1) tells vapply() to expect one TRUE or FALSE per column
+  ))) {
+    stop(
+      "Contrast sensitivity, chair stand time, grip strength, ",
+      "and walking speed must be numeric."
+    )
+  }
+
+  # analysis_data$age_group <- factor(analysis_data$age_group)
+  # analysis_data$V1FX50 <- factor(analysis_data$V1FX50)
+  analysis_data <- droplevels(analysis_data) #Removes unused category levels from all factor columns 
+
+  # Generate spline basis with the same knots in every period
+  spline_basis <- Hmisc::rcspline.eval(
+    analysis_data$V1CSAVG,
+    knots = cs_knots,
+    inclx = TRUE
+  )
+
+  spline_names <- c("CS_s1", "CS_s2", "CS_s3")
+  colnames(spline_basis) <- spline_names
+  analysis_data[spline_names] <- as.data.frame(spline_basis)
+
+  # Linear model with stratification and time-varying coefficients
+  linear_model <- coxph(
+    linear_formula,
+    data = analysis_data,
+    ties = "efron",
+    tt = tt_years, # see tt_years function at the beginning of this function
+    singular.ok = FALSE
+  )
+
+  # Spline model with exactly the same adjustment structure
+  spline_model <- coxph(
+    spline_formula,
+    data = analysis_data,
+    ties = "efron",
+    tt = tt_years,
+    singular.ok = FALSE
+  )
+
+  # Wald P value from the separate linear exposure model
+  # p_linear <- summary(linear_model)$coefficients[
+  #   "V1CSAVG", "Pr(>|z|)"
+  # ]
+
+  # Likelihood ratio test of nonlinear spline components
+  linear_loglik <- logLik(linear_model)
+  spline_loglik <- logLik(spline_model)
+
+  lr_chisq <- 2 * (
+    as.numeric(spline_loglik) - as.numeric(linear_loglik)
+  )
+
+  lr_df <- attr(spline_loglik, "df") -
+    attr(linear_loglik, "df")
+
+  if (lr_chisq < -1e-6) {
+    stop(
+      "Spline log likelihood is below linear log likelihood. ",
+      "Review model convergence."
+    )
+  }
+
+  lr_chisq <- max(0, lr_chisq)
+
+  p_nonlinear <- pchisq(
+    lr_chisq,
+    df = lr_df,
+    lower.tail = FALSE
+  )
+
+  # Display central 98%; models use all complete-case observations
+  score_range <- unname(
+    quantile(
+      analysis_data$V1CSAVG,
+      probs = c(0.01, 0.99)
+    )
+  )
+
+  score_grid <- seq(
+    score_range[1],
+    score_range[2],
+    length.out = 200
+  )
+
+  # Include the reference exactly if it is inside the plot range
+  if (
+    cs_reference >= score_range[1] &&
+    cs_reference <= score_range[2]
+  ) {
+    score_grid <- sort(unique(c(score_grid, cs_reference)))
+  }
+
+  grid_basis <- Hmisc::rcspline.eval(
+    score_grid,
+    knots = cs_knots,
+    inclx = TRUE
+  )
+
+  reference_basis <- Hmisc::rcspline.eval(
+    cs_reference,
+    knots = cs_knots,
+    inclx = TRUE
+  )
+
+  # Contrast each score against the shared reference score
+  contrast_matrix <- sweep(
+    grid_basis,
+    MARGIN = 2,
+    STATS = as.numeric(reference_basis),
+    FUN = "-"
+  )
+
+  beta <- coef(spline_model)[spline_names]
+
+  covariance <- vcov(spline_model)[
+    spline_names,
+    spline_names,
+    drop = FALSE
+  ]
+
+  log_hr <- as.vector(contrast_matrix %*% beta)
+
+  variance_log_hr <- rowSums(
+    (contrast_matrix %*% covariance) * contrast_matrix
+  )
+
+  se_log_hr <- sqrt(pmax(variance_log_hr, 0))
+  z <- qnorm(0.975)
+
+  predictions <- data.frame(
+    V1CSAVG = score_grid,
+    yhat = exp(log_hr),
+    lower = exp(log_hr - z * se_log_hr),
+    upper = exp(log_hr + z * se_log_hr),
+    follow_period = period_label
+  )
+
+  test_result <- data.frame(
+    follow_period = period_label,
+    # Split-data rows are intervals, not unique participants.
+    n_rows = nrow(analysis_data),
+    events = sum(analysis_data$hip_event == 1),
+    #p_linear = p_linear,
+    LR_chisq = lr_chisq,
+    df = lr_df,
+    p_nonlinear = p_nonlinear
+  )
+
+  list(
+    predictions = predictions,
+    test = test_result,
+    linear_model = linear_model,
+    spline_model = spline_model
+  )
+}  # Finish the function
+
+# ============================================================
+# 4. Run the three analyses
+# ============================================================
+hip_before10 <- hip_split |>
+  filter(follow_period == "<10 years")
+
+hip_after10 <- hip_split |>
+  filter(follow_period == "10+ years")
+
+
+result_all <- fit_spline_period(
+  hip_split,
+  "Whole follow-up"
+)
+
+result_early <- fit_spline_period(
+  hip_before10,
+  "<10 years"
+)
+
+result_late <- fit_spline_period(
+  hip_after10,
+  "≥10 years"
+)
+
+nonlinearity_tests <- bind_rows(
+  result_all$test,
+  result_early$test,
+  result_late$test
+)
+
+print(nonlinearity_tests)
+
+# inspect fitted coefficients
+# summary(result_all$spline_model)
+# summary(result_early$spline_model)
+# summary(result_late$spline_model)
+
+# ============================================================
+# 5. Prepare plot data and labels
+# ============================================================
+
+period_levels <- c(
+  "Whole follow-up",
+  "<10 years",
+  "≥10 years"
+)
+
+spline_results <- bind_rows(
+  result_all$predictions,
+  result_early$predictions,
+  result_late$predictions
+) |>
+  mutate(
+    follow_period = factor(
+      follow_period,
+      levels = period_levels
+    )
+  )
+
+format_p <- function(p) {
+  ifelse(
+    is.na(p),
+    "NA",
+    ifelse(p < 0.001, "<0.001", sprintf("%.3f", p))
+  )
+}
+
+p_labels <- nonlinearity_tests |>
+  mutate(
+    follow_period = factor(
+      follow_period,
+      levels = period_levels
+    ),
+    label = paste0(
+           "P for nonlinearity = ", format_p(p_nonlinear)
+    )
+  )
+
+figure_note <- paste0(
+  "Curves are from fully adjusted Cox models. ",
+  "Restricted cubic spline knots were placed ",
+  "at the 5th, 35th, 65th, and 95th percentiles of baseline ",
+  "contrast sensitivity (scores ",
+  paste(sprintf("%.1f", cs_knots), collapse = ", "),
+  "). Hazard ratios are relative to the shared mean score of ",
+  sprintf("%.1f", cs_reference),
+  ". Shaded areas indicate 95% confidence intervals. ",
+  "Curves are displayed between the 1st and 99th percentiles of contrast sensitivity. ",
+  "Models use complete cases. ",
+  "P for nonlinearity is from a likelihood ratio test ",
+  "comparing spline and linear exposure models."
+)
+
+# ============================================================
+# 6. Plot
+# ============================================================
+
+spline_plot <- ggplot(
+  spline_results,
+  aes(x = V1CSAVG, y = yhat)
+) +
+  geom_ribbon(
+    aes(ymin = lower, ymax = upper),
+    fill = "#4472C4",
+    alpha = 0.18
+  ) +
+  geom_line(
+    colour = "#005EB8",
+    linewidth = 1.1
+  ) +
+  geom_hline(
+    yintercept = 1,
+    linetype = "dashed",
+    colour = "red",
+    linewidth = 0.7
+  ) +
+  geom_vline(
+    xintercept = cs_reference,
+    linetype = "dotted",
+    colour = "grey40"
+  ) +
+  geom_text(
+    data = p_labels,
+    aes(x = -Inf, y = Inf, label = label),
+    inherit.aes = FALSE,
+    hjust = -0.05,
+    vjust = 1.4,
+    size = 3.5
+  ) +
+  facet_wrap(
+    ~ follow_period,
+    ncol = 3,
+    scales = "free_x"
+  ) +
+  labs(
+    x = "Baseline overall contrast sensitivity score",
+    y = "Adjusted hazard ratio for hip fracture",
+    title = "Figure 2. Restricted cubic splines Analysis of Contrast Sensitivity and Risk of Hip Fracture",
+    subtitle = paste0(
+      "Restricted cubic splines; reference mean score = ",
+      round(cs_reference, 1)
+    ),
+    caption = paste(
+      strwrap(figure_note, width = 160),
+      collapse = "\n"
+    )
+  ) +
+  theme_classic(base_size = 12) +
+  theme(
+    strip.background = element_blank(),
+    strip.text = element_text(face = "bold"),
+    #plot.title = element_text(face = "bold"),
+    plot.caption = element_text(hjust = 0,
+            size = 11,
+  margin = margin(t = 6)                    
+                                )
+  )
+
+print(spline_plot)
+
+ggsave(
+  filename = "Figure_2_contrast_sensitivity_hip_fracture.jpg",
+  plot = spline_plot,
+  device = "jpeg",
+  width = 13,
+  height = 7.5,
+  units = "in",
+  dpi = 600,
+  bg = "white"
+)
+
+
+```
+
+## Effect modification (Interaction)
+
+```{r}
+
+# ============================================================
+# 1. Define modifiers and Model 3 covariates
+# ============================================================
+
+categorical_modifiers <- c(
+  "age_group", "V1CAT", "V1FALL",
+  "V1FX50", "V1SMOKE", "V1GLAS","V1EXER","V1OESUSE","V1STRUSE","V1SZUSE",  "V1THIUSE",
+  "V1THYUSE",
+  "V1VTDUSE",
+  "V1CAUSE",
+  "V1LNBNZ","V1ANTDEP","V1COMP2"
+)
+
+continuous_modifiers <- c(
+  "V1BMI", "V1ACCORR", "V1SHT3MS", "V1EDUC",
+  "V1LIFDRY_Z", "V1TTLFWT_Z",
+  "V1CHRTM", "V1GRPAVG", "V1WLKSPD", "charlson"
+)
+
+adjusters <- c(
+  "age_group", 
+  "V1CAT",
+  "V1BMI",
+  "V1ACCORR",
+  "V1GLAS",
+  "V1FALL",
+  "V1FX50",
+  "V1SHT3MS", 
+  "V1EDUC", 
+  "V1SMOKE",
+  "V1LIFDRY_Z",
+  "V1EXER",
+  "V1TTLFWT_Z",
+  "V1CHRTM", 
+  "V1GRPAVG",
+  "V1WLKSPD",
+  "V1OESUSE",
+  "V1STRUSE",
+  "V1SZUSE",
+  
+  "V1THIUSE",
+  "V1THYUSE",
+  "V1VTDUSE",
+  "V1CAUSE",
+  
+  "V1LNBNZ",
+  "V1ANTDEP",
+  "V1COMP2",
+  "charlson")
+
+
+hip_full <- frac_vision |>
+  mutate(
+    across(all_of(categorical_modifiers), as.factor)
+  )
+
+# ============================================================
+# 3. Fit main-effects and interaction models
+# ============================================================
+
+run_interaction <- function(
+    modifier,
+    modifier_type,
+    data = hip_full
+) {
+  
+  if (modifier == "V1AGE") {
+    # If continuous age is added to the modifiers later,
+    # replace age_group with continuous age.
+    covariates <- c(
+      setdiff(adjusters, "age_group"),
+      "V1AGE"
+    )
+  } else {
+    covariates <- union(adjusters, modifier)
+  }
+  
+  needed <- unique(c(
+    "V1HIPF", "hip_event", "V1CSAVG", covariates
+  ))
+  
+  d <- data |>
+    select(all_of(needed)) |>
+    drop_na() |>
+    droplevels() |>
+    mutate(
+      # Contrast sensitivity per 10-point increase
+      CS_10 = V1CSAVG / 10
+    )
+  
+  # Validate outcome and follow-up
+  if (!is.numeric(d$hip_event) ||
+      !all(d$hip_event %in% c(0, 1))) {
+    stop("hip_event must be numeric and coded 0/1.")
+  }
+  
+  if (!is.numeric(d$V1HIPF) ||
+      any(!is.finite(d$V1HIPF)) ||
+      any(d$V1HIPF <= 0)) {
+    stop("V1HIPF must contain positive, finite follow-up times.")
+  }
+  
+  if (sum(d$hip_event) == 0) {
+    stop("No hip fractures in the analysis sample.")
+  }
+  
+  if (modifier_type == "categorical" &&
+      nlevels(d[[modifier]]) < 2) {
+    stop("Fewer than two observed levels for: ", modifier)
+  }
+  
+  if (modifier_type == "continuous") {
+    if (!is.numeric(d[[modifier]])) {
+      stop("Continuous modifier must be numeric: ", modifier)
+    }
+    
+    if (length(unique(d[[modifier]])) < 2) {
+      stop("No variation in: ", modifier)
+    }
+  }
+  
+  # Both models use exactly the same observations.
+  main_formula <- reformulate(
+    c("CS_10", covariates),
+    response = "Surv(V1HIPF, hip_event)"
+  )
+  
+  interaction_formula <- reformulate(
+    c(
+      paste0("CS_10 * ", modifier),
+      setdiff(covariates, modifier)
+    ),
+    response = "Surv(V1HIPF, hip_event)"
+  )
+  
+  model_main <- coxph(
+    main_formula,
+    data = d,
+    ties = "efron",
+    na.action = na.fail,
+    x = TRUE
+  )
+  
+  model_interaction <- coxph(
+    interaction_formula,
+    data = d,
+    ties = "efron",
+    na.action = na.fail,
+    x = TRUE
+  )
+  
+  # Likelihood-ratio test of the added interaction terms
+  comparison <- anova(
+    model_main,
+    model_interaction,
+    test = "Chisq"
+  )
+  
+  list(
+    modifier = modifier,
+    type = modifier_type,
+    data = d,
+    main = model_main,
+    interaction = model_interaction,
+    comparison = comparison,
+    p_interaction = comparison[2, "Pr(>|Chi|)"],
+    n = nrow(d),
+    events = sum(d$hip_event)
+  )
+}
+
+# ============================================================
+# 4. Run categorical and continuous interaction analyses
+# ============================================================
+
+categorical_fits <- setNames(
+  lapply(
+    categorical_modifiers,
+    run_interaction,
+    modifier_type = "categorical"
+  ),
+  categorical_modifiers
+)
+
+continuous_fits <- setNames(
+  lapply(
+    continuous_modifiers,
+    run_interaction,
+    modifier_type = "continuous"
+  ),
+  continuous_modifiers
+)
+
+all_fits <- c(categorical_fits, continuous_fits)
+
+# ============================================================
+# 5. Summary table
+# ============================================================
+
+interaction_tests <- bind_rows(
+  lapply(all_fits, function(fit) {
+    tibble(
+      modifier = fit$modifier,
+      type = fit$type,
+      n = fit$n,
+      hip_fractures = fit$events,
+      p_interaction = fit$p_interaction
+    )
+  })
+) |>
+  mutate(
+    p_display = case_when(
+      is.na(p_interaction) ~ NA_character_,
+      p_interaction < 0.001 ~ "<.001",
+      TRUE ~ sprintf("%.3f", p_interaction)
+    )
+  )
+
+print(interaction_tests, n = Inf) #print all rows of the tibble
+```
+## eTable 4 Interaction table
+
+```{r}
+library(gt)
+
+# Use the same labels as Table 1 where possible.
+modifier_labels <- c(
+  age_group   = "Age group",
+  V1CAT       = "History of cataract",
+  V1FALL      = "Falls in the preceding 12 months",
+  V1FX50      = "Fracture since age 50 years",
+  V1SMOKE     = "Smoking status",
+  V1GLAS      = "Glasses use",
+  V1EXER      = "Walking for exercise",
+  V1OESUSE    = "Oral estrogen use",
+  V1STRUSE    = "Oral steroid use",
+  V1SZUSE     = "Seizure medication use",
+  V1THIUSE    = "Thiazide use",
+  V1THYUSE    = "Thyroid hormone use",
+  V1VTDUSE    = "Vitamin D use",
+  V1CAUSE     = "Calcium supplement use",
+  V1LNBNZ     = "Long-acting benzodiazepine use in the past 12 months",
+  V1ANTDEP    = "Antidepressant use in the past 12 months",
+  V1COMP2     = "Self-rated overall health",
+  V1BMI       = "Body mass index",
+  V1ACCORR    = "Corrected visual acuity",
+  V1SHT3MS    = "Short Mini-Mental State Examination score",
+  V1EDUC      = "Education, years",
+  V1LIFDRY_Z  = "Lifetime alcohol consumption",
+  V1TTLFWT_Z  = "Intensity-weighted lifetime physical activity",
+  V1CHRTM     = "Time to complete 5 chair stands, s",
+  V1GRPAVG    = "Mean grip strength, kg",
+  V1WLKSPD    = "Usual walking speed, m/s",
+  charlson   = "Comorbidity score"
+)
+
+interaction_gt <- interaction_tests |>
+  dplyr::mutate(
+    modifier = dplyr::coalesce(
+      unname(modifier_labels[modifier]),
+      modifier
+    ),
+    type = factor(
+      type,
+      levels = c("categorical", "continuous"),
+      labels = c("Categorical modifiers", "Continuous modifiers")
+    )
+  ) |>
+  dplyr::select(type, modifier, n, hip_fractures, p_display) |>
+  gt(groupname_col = "type") |>
+  tab_header(
+    title = md(
+      "eTable 4. Interaction Tests for Overall Contrast Sensitivity and Hip Fracture"
+    )
+  ) |>
+  cols_label(
+    modifier = "Potential effect modifier",
+    n = "Participants, No.",
+    hip_fractures = "Hip fractures, No.",
+    p_display = md("Interaction *P* value")
+  ) |>
+  fmt_integer(columns = c(n, hip_fractures), use_seps = TRUE) |>
+  sub_missing(columns = p_display, missing_text = "—") |>
+  cols_align(align = "left", columns = modifier) |>
+  cols_align(
+    align = "right",
+    columns = c(n, hip_fractures, p_display)
+  ) |>
+  tab_source_note(
+  source_note = gt::md(
+    paste(
+      "Interactions were tested over the full follow-up using likelihood-ratio",
+      "tests. For each potential effect modifier, two Cox proportional hazards",
+      "models adjusted for Model 3 covariates were fitted to the same complete-case",
+      "sample. The first model included main effects for overall contrast",
+      "sensitivity (per 10-point increase) and the modifier. The second model",
+      "added their interaction. When age group or history of fracture after age 50 was evaluated as a modifier, it was included as a categorical covariate in both models. For categorical modifiers with more than two",
+      "levels, all interaction terms were tested jointly.",
+      "*P* values were unadjusted for multiple comparisons."
+    )
+  )
+)
+
+interaction_gt
+
+```
+The interactions between contrast sensitivity and glasses use (V1GLAS), and between contrast sensitivity and corrected visual acuity (V1ACCORR), were statistically significant.
+
+## Sensitivity analysis
+
+### 1. Multiple imputation
+
+```{r}
+
+##Sensitivity analysis multiple imputation
+
+# ============================================================
+# Use EXISTING piecewise Cox models as templates
+# ============================================================
+
+template_models <- list(
+  "Model 1: unadjusted" = cox_unadj_piecewise,
+  "Model 2: partially adjusted" = cox_piecewise_m2,
+  "Model 3: fully adjusted" = cox_piecewise_m3
+)
+# Check that these are the exact final formulas.
+print(lapply(template_models, formula))
+
+cutoff_10y <- 10 * 365.25  # V1HIPF must be in days
+
+# Baseline variables needed by any of the three model formulas.
+
+
+# The following are created AFTER imputation and are excluded here.
+derived_variables <- c(
+  "tstart", "tstop", "hip_event",
+  "CS_before10", "CS_after10",
+  "follow_period"
+)
+
+formula_variables <- unique(unlist(
+  lapply(template_models, function(fit) {
+    all.vars(formula(fit))
+  })
+))  
+
+imputation_covariates <- union(
+  "V1CSAVG", 
+  setdiff(formula_variables, derived_variables) 
+ # returns the unique variable names in formula_variables after excluding any names in derived_variables
+)  # we will use exposure and all covariates to do the imputation
+
+missing_columns <- setdiff(
+  imputation_covariates,
+  names(frac_vision)
+)
+
+if (length(missing_columns) > 0) {
+  stop(
+    "These formula variables are not in frac_vision: ",
+    paste(missing_columns, collapse = ", "),
+    ". Check whether they are baseline variables or ",
+    "need to be created before imputation."
+  )
+}
+
+# ============================================================
+#  Prepare one row per woman for imputation
+# ============================================================
+
+analysis_base <- frac_vision |>
+  filter(
+    !is.na(V1HIPF),
+    !is.na(hip_event)
+  ) |>
+  mutate(
+    hip_event = as.integer(as.character(hip_event))
+  )
+
+if (!all(analysis_base$hip_event %in% 0:1)) {
+  stop("hip_event must be numeric 0 or 1.")
+}
+
+if (any(analysis_base$V1HIPF <= 0)) {
+  stop("Check V1HIPF: non-positive follow-up times are present.")
+}
+
+factor_vars <- intersect(
+  c(
+    "age_group", "V1CAT", "V1GLAS",
+    "V1FALL", "V1FX50", "V1SMOKE", "V1EXER", "V1OESUSE",
+  "V1STRUSE",
+  "V1SZUSE",
+  "V1THIUSE",
+  "V1THYUSE",
+  "V1VTDUSE",
+  "V1CAUSE",
+  "V1LNBNZ",
+  "V1ANTDEP",
+  "V1COMP2"
+  ),
+  imputation_covariates
+)
+
+imputation_data <- analysis_base |>
+  select(all_of(imputation_covariates)) |>
+  mutate(across(all_of(factor_vars), as.factor))
+
+# Auxiliary outcome predictors for imputing baseline covariates.
+# These are observed, not imputed.
+imputation_data$hip_event <- analysis_base$hip_event
+
+
+imputation_data$H0_hip <- mice::nelsonaalen(
+  analysis_base,
+  "V1HIPF",
+  "hip_event"
+)
+
+#Nelson–Aalen function from the mice package
+# When imputing missing covariates for a Cox model, the imputation model should include information about the survival outcome. A standard approach #includes both hip_event and the cumulative hazard H0_hip, helping preserve relationships between covariates and the outcome. The mice #documentation recommends cumulative hazard rather than simply follow-up time or its logarithm for this purpose.
+
+
+if (anyNA(imputation_data$H0_hip)) {
+  stop("H0_hip contains missing values.")
+}
+```
+
+#### Review missingness before imputation.
+
+```{r}
+mice::md.pattern(
+  imputation_data,
+  rotate.names = TRUE
+)
+```
+
+#### Impute 20 datasets
+
+```{r}
+
+method <- mice::make.method(imputation_data)
+
+#pmm: predictive mean matching
+
+# "": Skip imputation for the column. The column has no NAs. It can still serve as a predictor for other variables
+
+predictors <- mice::make.predictorMatrix(imputation_data)
+
+# The outcome auxiliaries are predictors only.
+method[c("hip_event", "H0_hip")] <- ""  #skip imputation for those two variables
+
+predictors[c("hip_event", "H0_hip"), ] <- 0 #clears their rows, so no predictors are assigned to impute them.
+
+## Note the above two line have the same effect, we just keep them. 
+
+# Prevent a variable from predicting itself.
+diag(predictors) <- 0
+
+set.seed(20260929)
+
+imp <- mice::mice(
+  imputation_data,
+  m = 20,
+  maxit = 20,
+  method = method,
+  predictorMatrix = predictors,
+  seed = 20260929,
+  printFlag = FALSE
+)
+
+# Review before interpreting the pooled models.
+imp$loggedEvents  #Null is good 
+
+#shows issues that mice recorded, such as removing a constant or collinear predictor. NULL means no events were logged.
+
+
+p <- plot(imp)
+p <- update(p, xlab = "")
+print(p)
+
+```
+
+Visual inspection of the imputation trace plots showed overlapping chains without apparent systematic trends.
+
+```{r}
+
+# ============================================================
+# Split each completed dataset, then fit the three models
+# ============================================================
+
+fit_models_in_one_imputation <- function(imputation_number) {
+  
+  completed <- mice::complete(
+    imp,
+    action = imputation_number
+  )
+  
+  # Restore the observed follow-up times. Row order is unchanged.
+  completed$V1HIPF <- analysis_base$V1HIPF
+  completed$hip_event <- analysis_base$hip_event
+  
+  split_data <- survival::survSplit(
+    Surv(V1HIPF, hip_event) ~ .,
+    data = completed,
+    cut = cutoff_10y,
+    start = "tstart",
+    end = "tstop",
+    event = "hip_event"
+  ) |>
+    mutate(
+      follow_period = factor(
+        if_else(
+          tstart < cutoff_10y,
+          "<10 years",
+          "10+ years"
+        ),
+        levels = c("<10 years", "10+ years")
+      ),
+      CS_before10 = if_else(
+        tstart < cutoff_10y,
+        V1CSAVG,
+        0
+      ),
+      CS_after10 = if_else(
+        tstart >= cutoff_10y,
+        V1CSAVG,
+        0
+      )
+    )
+  
+  # Reuse the precise formulas from existing fitted models.
+  purrr::map(
+    template_models,
+    function(template) {
+      survival::coxph(
+        formula(template),
+        data = split_data,
+        ties = template$method,
+        tt = time_linear,
+        x = TRUE
+      )
+    }
+  )
+}
+
+imputation_fits <- purrr::map(    #map: runs a function once for each input and collects the results in a list.
+  seq_len(20),
+  fit_models_in_one_imputation
+)
+
+# Collect 20 fits for each model.
+fits_by_model <- purrr::map(
+  names(template_models),
+  function(model_name) {
+    purrr::map(
+      imputation_fits,
+      function(one_imputation) one_imputation[[model_name]]
+    )
+  }
+) |>
+  setNames(names(template_models))
+
+# Make sure every model has the same estimated terms across
+# all 20 completed datasets before pooling.
+for (model_name in names(fits_by_model)) {
+  
+  term_sets <- lapply(
+    fits_by_model[[model_name]],
+    function(fit) names(coef(fit))
+  )
+  
+  if (!all(vapply(
+    term_sets,
+    identical,
+    logical(1),
+    term_sets[[1]]
+  ))) {
+    stop(
+      "Coefficient names differ across imputations for ",
+      model_name,
+      ". Check factor levels and model fitting."
+    )
+  }
+  
+  if (any(vapply(
+    fits_by_model[[model_name]],
+    function(fit) anyNA(coef(fit)),
+    logical(1)
+  ))) {
+    stop(
+      "At least one coefficient is NA in ",
+      model_name,
+      ". Check sparse factor categories or singular fits."
+    )
+  }
+}
+
+# ============================================================
+# Pool estimates using Rubin's rules
+# ============================================================
+
+pool_one_model <- function(fits, model_name) {
+  
+  # For Cox models, use the number of events minus the number
+  # of fitted coefficients as an approximate complete-data df.
+  events <- vapply(
+    fits,
+    function(fit) fit$nevent,
+    numeric(1)
+  )
+  
+  df_complete <- min(events) - length(coef(fits[[1]]))
+  
+  if (df_complete <= 0) {
+    stop("Insufficient events to pool ", model_name)
+  }
+  
+  pooled_fit <- mice::pool(
+    mice::as.mira(fits),
+    dfcom = df_complete
+  )
+  
+  pooled_summary <- summary(
+    pooled_fit,
+    conf.int = FALSE,
+    exponentiate = FALSE
+  )
+  
+  pooled_summary |>
+    mutate(
+      model = model_name,
+      critical_value = qt(0.975, df),
+      lower_log = estimate - critical_value * std.error,
+      upper_log = estimate + critical_value * std.error
+    )
+}
+
+pooled_results <- purrr::imap_dfr(
+  fits_by_model,
+  pool_one_model
+)
+
+# ============================================================
+# Display helpers and covariate labels
+# ============================================================
+
+format_p <- function(p) {
+  ifelse(
+    is.na(p),
+    NA_character_,
+    ifelse(p < 0.001, "<.001", sprintf("%.3f", p))
+  )
+}
+
+
+
+# ============================================================
+#  Main gt table: contrast sensitivity only
+# ============================================================
+
+mi_cs_data <- pooled_results |>
+  filter(term %in% c("CS_before10", "CS_after10")) |>
+  mutate(
+    period = if_else(
+      term == "CS_before10",
+      "<10 years",
+      "≥10 years"
+    ),
+    # Original V1CSAVG was fitted; display HR per 10 points.
+    hr_ci = sprintf(
+      "%.3f (%.3f–%.3f)",
+      exp(10 * estimate),
+      exp(10 * lower_log),
+      exp(10 * upper_log)
+    ),
+    p_display = format_p(p.value)
+  ) |>
+  select(model, period, hr_ci, p_display) |>
+  pivot_wider(
+    names_from = period,
+    values_from = c(hr_ci, p_display),
+    names_glue = "{.value}_{period}"
+  )
+```
+
+#### Supplementary eTable 5.1
+
+```{r}
+mi_cs_table <- mi_cs_data |>
+  gt(rowname_col = NULL) |>
+  tab_header(
+    title = paste(
+      "eTable 5.1. Pooled Results From Unadjusted, Partially Adjusted, and Fully Adjusted Piecewise Cox Regression",
+      "Models for Hip Fracture After Multiple Imputation"
+    )
+  ) |>
+  cols_label(
+    model = "Model",
+    `hr_ci_<10 years` = "HR (95% CI)",
+    `p_display_<10 years` = "P value",
+    `hr_ci_≥10 years` = "HR (95% CI)",
+    `p_display_≥10 years` = "P value"
+  ) |>
+  tab_spanner(
+    label = "Follow-up <10 years",
+    columns = c(
+      `hr_ci_<10 years`,
+      `p_display_<10 years`
+    )
+  ) |>
+  tab_spanner(
+    label = "Follow-up ≥10 years",
+    columns = c(
+      `hr_ci_≥10 years`,
+      `p_display_≥10 years`
+    )
+  ) |>
+  cols_align(
+    align = "left",
+    columns = model
+  ) |>
+  cols_align(
+    align = "center",
+    columns = -model
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "Estimates were pooled across 20 imputed datasets.",
+      "HRs are per 10-point higher original baseline",
+      "contrast sensitivity score."
+    )
+  )
+
+mi_cs_table
+
+```
+
+#### ALL pooled covariates eTable 5.2
+
+```{r}
+
+mi_supplement_data <- pooled_results |>
+  mutate(
+    multiplier = if_else(
+      term %in% c("CS_before10", "CS_after10"),
+      10,
+      1
+    ),
+    variable = vapply(
+      as.character(term),
+      label_fg_term,
+      character(1),
+      USE.NAMES = FALSE
+    ),
+    coefficient_display = sprintf(
+      "%.4f",
+      multiplier * estimate
+    ),
+    se_display = sprintf(
+      "%.4f",
+      multiplier * std.error
+    ),
+    hr_ci = sprintf(
+      "%.3f (%.3f–%.3f)",
+      exp(multiplier * estimate),
+      exp(multiplier * lower_log),
+      exp(multiplier * upper_log)
+    ),
+    p_display = format_p(p.value),
+    cs_order = case_when(
+      term == "CS_before10" ~ 1L,
+      term == "CS_after10" ~ 2L,
+      TRUE ~ 3L
+    )
+  ) |>
+  group_by(model) |>
+  arrange(cs_order, .by_group = TRUE) |>
+  ungroup() |>
+  transmute(
+    model,
+    variable,
+    hr_ci,
+    p_display
+  )
+
+mi_supplement_table <- mi_supplement_data |>
+  gt(
+    groupname_col = "model",
+    rowname_col = NULL
+  ) |>
+  tab_header(
+    title = paste(
+      "eTable 5.2  Detailed Pooled Results From Unadjusted, Partially Adjusted, and Fully Adjusted Piecewise Cox ",
+      "Regression Models of the Association Between Baseline Contrast Sensitivity and Hip Fracture After Multiple Imputation"
+    )
+  ) |>
+  cols_label(
+    variable = "Variable",
+    hr_ci = "HR (95% CI)",
+    p_display = "P value"
+  ) |>
+  cols_align(
+    align = "left",
+    columns = variable
+  ) |>
+  cols_align(
+    align = "center",
+    columns = c(
+      hr_ci,
+      p_display
+    )
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "Coefficients, SEs, CIs, and P values were pooled",
+      "across 20 imputed datasets using Rubin's rules.",
+      "Contrast sensitivity results are per 10 original",
+      "score points; other continuous results use their",
+      "modelled units. Stratification terms have no coefficient."
+    )
+  )
+
+mi_supplement_table
+
+
+```
+
+### 2. Fine-Gray model for competing risk of death
+
+```{r}
+
+# ============================================================
+# 1. Model specifications
+# ============================================================
+
+cutoff_10y <- 10 * 365.25
+
+model_1_vars <- c(
+  "V1CSAVG"
+)
+
+model_2_vars <- c(
+  "V1CSAVG",
+  "age_group", "V1CAT", "V1BMI", "V1ACCORR",
+  "V1FALL", "V1FX50", "V1SHT3MS", "V1LIFDRY_Z",
+  "V1CHRTM", "V1GRPAVG", "V1WLKSPD","V1OESUSE", "V1THIUSE",
+                            "V1CAUSE" )
+
+model_3_vars <- c(
+  "V1CSAVG",
+  "age_group", "V1CAT", "V1BMI", "V1ACCORR",
+  "V1GLAS", "V1FALL", "V1FX50", "V1SHT3MS",
+  "V1EDUC", "V1SMOKE", "V1LIFDRY_Z", "V1EXER", "V1TTLFWT_Z",
+  "V1CHRTM", "V1GRPAVG", "V1WLKSPD", "V1OESUSE",
+                    "V1STRUSE",
+                    "V1SZUSE",
+                    "V1THIUSE",
+                   "V1THYUSE",
+                  "V1VTDUSE",
+                  "V1CAUSE",
+                    "V1LNBNZ",
+                    "V1ANTDEP",
+                    "V1COMP2","charlson")
+
+factor_vars <- c(
+  "age_group", "V1CAT", "V1GLAS",
+  "V1FALL", "V1FX50", "V1SMOKE","V1EXER", "V1STRUSE",
+                    "V1SZUSE",
+                     "V1THIUSE",
+                      "V1THYUSE",
+                      "V1VTDUSE",
+                    "V1CAUSE",
+  
+                    "V1LNBNZ",
+                    "V1ANTDEP",
+                    "V1COMP2"
+)
+
+tv_vars <- c(
+  "V1CHRTM", "V1GRPAVG", "V1WLKSPD"
+)
+
+model_variables <- list(
+  "Model 1: unadjusted" = model_1_vars,
+  "Model 2: partially adjusted" = model_2_vars,
+  "Model 3: fully adjusted" = model_3_vars
+)
+
+# Direct, uncentred follow-up time in years
+g_time <- function(t_days) {
+  t_days / 365.25
+}
+
+
+# ============================================================
+# 2. Formatting functions
+# ============================================================
+
+format_p <- function(p) {
+  ifelse(
+    is.na(p),
+    NA_character_,
+    ifelse(p < 0.001, "<.001", sprintf("%.3f", p))
+  )
+}
+
+format_shr_ci <- function(beta, se) {
+  sprintf(
+    "%.3f (%.3f–%.3f)",
+    exp(beta),
+    exp(beta - 1.96 * se),
+    exp(beta + 1.96 * se)
+  )
+}
+
+
+# ============================================================
+# 3. Fit Fine–Gray model
+# ============================================================
+
+fit_fg_model <- function(
+    variables,
+    model_name,
+    data = frac_vision
+) {
+  
+  adjusted <- all(
+    c("age_group", "V1FX50") %in% variables   #stratified variables
+  )
+  
+  required <- unique(c(
+    "HIP_DEATHF", "HIP_DEATH", variables
+  ))
+  
+  d <- data |>
+    select(all_of(required)) |>
+    drop_na() |>
+    mutate(across(any_of(factor_vars), as.factor)) |>
+    droplevels() |>
+    as.data.frame()
+  
+  if (nrow(d) == 0) {
+    stop("No complete cases: ", model_name)
+  }
+  
+  status <- as.integer(as.character(d$HIP_DEATH))
+  
+  if (anyNA(status) || !all(status %in% 0:2)) {
+    stop(
+      "HIP_DEATH must be coded ",
+      "0 = censored, 1 = hip fracture, 2 = death."
+    )
+  }
+  
+  if (!is.numeric(d$HIP_DEATHF) ||
+      any(!is.finite(d$HIP_DEATHF)) ||
+      any(d$HIP_DEATHF <= 0)) {
+    stop("HIP_DEATHF must contain finite, positive times in days.")
+  }
+  
+  numeric_columns <- names(d)[
+    vapply(d, is.numeric, logical(1))
+  ]
+  
+  invalid_numeric <- vapply(
+    d[numeric_columns],
+    function(x) any(!is.finite(x)),
+    logical(1)
+  )
+  
+  if (any(invalid_numeric)) {
+    stop(
+      "Non-finite values in: ",
+      paste(
+        names(invalid_numeric)[invalid_numeric],
+        collapse = ", "
+      )
+    )
+  }
+  
+  if (!is.numeric(d$V1CSAVG)) {
+    stop("V1CSAVG must be numeric.")
+  }
+  
+  if (adjusted &&
+      !all(vapply(d[tv_vars], is.numeric, logical(1)))) {
+    stop("Physical-function variables must be numeric.")
+  }
+  
+  d$subject_id <- seq_len(nrow(d))
+  
+  d$event <- factor(
+    status,
+    levels = 0:2,
+    labels = c("Censored", "Hip fracture", "Death")
+  )
+  
+  # Model 1 is un-adjusted, un-stratified.
+  # Models 2–3 use joint age-group × fracture-history strata.
+  if (adjusted) {
+    d$fg_stratum <- interaction(
+      d$age_group,
+      d$V1FX50,
+      drop = TRUE
+    )
+  } else {
+    d$fg_stratum <- factor(
+      rep("All participants", nrow(d))
+    )
+  }
+  
+  adjustment_vars <- setdiff(
+    variables,
+    c(
+      "V1CSAVG",
+      if (adjusted) c("age_group", "V1FX50")
+    )
+  )
+  
+  # Contrast sensitivity directly parameterised per 10 points
+  d$CS_per10 <- d$V1CSAVG / 10
+  
+  fg_formula <- reformulate(
+    c("subject_id", "CS_per10", adjustment_vars),
+    response = "Surv(HIP_DEATHF, event)"
+  )
+  
+  stratum_counts <- d |>
+    group_by(fg_stratum) |>
+    summarise(
+      n = n(),
+      hip_fractures = sum(event == "Hip fracture"),
+      competing_deaths = sum(event == "Death"),
+      .groups = "drop"
+    )
+  
+  if (any(stratum_counts$hip_fractures == 0)) {
+    stop(
+      "A stratum has no hip fractures. ",
+      "Review the strata before fitting."
+    )
+  }
+  
+  # Estimate censoring weights separately within each stratum
+  expanded_parts <- lapply(
+    levels(d$fg_stratum),
+    function(s) {
+      
+      ds <- d[
+        d$fg_stratum == s,
+        , drop = FALSE
+      ]
+      
+      fg <- finegray(
+        fg_formula,
+        data = ds,
+        etype = "Hip fracture",
+        id = subject_id
+      )
+      
+      event_times <- sort(unique(
+        fg$fgstop[fg$fgstatus == 1]
+      ))
+      
+      # Split ALL models at every hip-fracture event time
+      cuts <- event_times[
+        event_times > min(fg$fgstart) &
+          event_times < max(fg$fgstop)
+      ]
+      
+      if (length(cuts) > 0) {
+        fg <- survSplit(
+          Surv(fgstart, fgstop, fgstatus) ~ .,
+          data = fg,
+          cut = cuts
+        )
+      }
+      
+      # Retain intervals contributing to fracture-event risk sets
+      fg <- fg[
+        fg$fgstop %in% event_times &
+          fg$fgwt > 0 &
+          fg$fgstart < fg$fgstop,
+        , drop = FALSE
+      ]
+      
+      fg$fg_stratum <- s
+      
+      # Events exactly at 10 years belong to >=10 years
+      fg$CS_before10 <- fg$CS_per10 *
+        as.numeric(fg$fgstop < cutoff_10y)
+      
+      fg$CS_after10 <- fg$CS_per10 *
+        as.numeric(fg$fgstop >= cutoff_10y)
+      
+      if (adjusted) {
+        
+        followup_years <- g_time(fg$fgstop)
+        
+        for (v in tv_vars) {
+          fg[[paste0(v, "_time")]] <-
+            fg[[v]] * followup_years
+        }
+      }
+      
+      fg
+    }
+  )
+  
+  fg_data <- bind_rows(expanded_parts)
+  rm(expanded_parts)
+  
+  fg_data$fg_stratum <- factor(fg_data$fg_stratum)
+  
+  if (!any(
+    fg_data$fgstatus == 1 &
+    fg_data$fgstop < cutoff_10y
+  ) || !any(
+    fg_data$fgstatus == 1 &
+    fg_data$fgstop >= cutoff_10y
+  )) {
+    stop("Hip fractures are required in both follow-up periods.")
+  }
+  
+  model_terms <- c(
+    "CS_before10",
+    "CS_after10",
+    adjustment_vars,
+    if (adjusted) paste0(tv_vars, "_time"),
+    if (adjusted) "strata(fg_stratum)"
+  )
+  
+  fit_formula <- reformulate(
+    model_terms,
+    response = "Surv(fgstart, fgstop, fgstatus)"
+  )
+  
+  fit <- coxph(
+    fit_formula,
+    data = fg_data,
+    weights = fgwt,
+    cluster = subject_id,
+    robust = TRUE,
+    ties = "breslow",
+    singular.ok = FALSE,
+    control = coxph.control(iter.max = 50),
+    model = FALSE,
+    x = FALSE,
+    y = FALSE
+  )
+  
+  if (any(!is.finite(coef(fit))) ||
+      any(!is.finite(vcov(fit))) ||
+      any(diag(vcov(fit)) <= 0)) {
+    stop("Invalid model estimates: ", model_name)
+  }
+  
+  list(
+    fit = fit,
+    model_name = model_name,
+    adjusted = adjusted,
+    n = nrow(d),
+    hip_fractures = sum(status == 1),
+    competing_deaths = sum(status == 2),
+    stratum_counts = stratum_counts
+  )
+}
+
+
+# ============================================================
+# 4. Fit Models 1–3
+# Skip this section if fg_models already contains the corrected
+# models fitted with uncentred follow-up time in years.
+# ============================================================
+
+fg_models <- setNames(
+  vector("list", length(model_variables)),
+  names(model_variables)
+)
+
+for (model_name in names(model_variables)) {
+  fg_models[[model_name]] <- fit_fg_model(
+    variables = model_variables[[model_name]],
+    model_name = model_name
+  )
+}
+
+# Model 1
+summary(fg_models[["Model 1: unadjusted"]]$fit)
+
+
+# Model 2
+summary(fg_models[["Model 2: partially adjusted"]]$fit)
+
+# Model 3
+summary(fg_models[["Model 3: fully adjusted"]]$fit)
+
+```
+
+#### eFigure 2 Cumulative incidence between groups
+
+```{r CIF, fig.width=10, fig.height=7, out.width="100%", fig.align="center", dpi=144}
+
+# ============================================================
+# 1. Contrast sensitivity percentile cutoffs
+#    Use the same cutoffs as the Kaplan–Meier analysis
+# ============================================================
+
+cs_cutoffs <- quantile(
+  frac_vision$V1CSAVG,
+  probs = c(0.05, 0.35, 0.65, 0.95),
+  na.rm = TRUE
+)
+
+print(cs_cutoffs)
+
+stopifnot(
+  all(is.finite(cs_cutoffs)),
+  all(diff(cs_cutoffs) > 0)
+)
+
+group_labels <- c(
+  "Below 5th",
+  "5th to below 35th",
+  "35th to below 65th",
+  "65th to 95th",
+  "Above 95th"
+)
+
+group_colors <- setNames(
+  c("#D73027", "#FC8D59", "#7570B3", "#4575B4", "#1B7837"),
+  group_labels
+)
+
+# ============================================================
+# 2. Validate event coding
+#    Convert via character to avoid factor level-number errors
+# ============================================================
+
+status_character <- as.character(frac_vision$HIP_DEATH)
+
+if (any(
+  !is.na(status_character) &
+    !status_character %in% c("0", "1", "2")
+)) {
+  stop("HIP_DEATH must contain only codes 0, 1, 2, or NA.")
+}
+
+if (!is.numeric(frac_vision$HIP_DEATHF)) {
+  stop("HIP_DEATHF must be numeric follow-up time in days.")
+}
+
+# One record per participant is required
+if (anyNA(frac_vision$ID) || anyDuplicated(frac_vision$ID)) {
+  stop("Check ID: each participant must have one unique, nonmissing ID.")
+}
+
+# ============================================================
+# 3. Prepare competing-risk data
+# ============================================================
+
+cif_base <- frac_vision |>
+  mutate(
+    event_status = as.integer(as.character(HIP_DEATH))
+  )
+
+# Missingness counts can overlap
+missing_counts <- cif_base |>
+  summarise(
+    Missing_CS = sum(is.na(V1CSAVG)),
+    Missing_status = sum(is.na(event_status)),
+    Missing_time = sum(is.na(HIP_DEATHF))
+  )
+
+print(missing_counts)
+
+cif_data <- cif_base |>
+  filter(
+    is.finite(V1CSAVG),
+    is.finite(HIP_DEATHF),
+    HIP_DEATHF >= 0,
+    !is.na(event_status)
+  ) |>
+  mutate(
+    followup_years = HIP_DEATHF / 365.25,
+
+    CS_group = case_when(
+      V1CSAVG < cs_cutoffs[1]  ~ group_labels[1],
+      V1CSAVG < cs_cutoffs[2]  ~ group_labels[2],
+      V1CSAVG < cs_cutoffs[3]  ~ group_labels[3],
+      V1CSAVG <= cs_cutoffs[4] ~ group_labels[4],
+      V1CSAVG > cs_cutoffs[4]  ~ group_labels[5]
+    ),
+
+    CS_group = factor(CS_group, levels = group_labels)
+  )
+
+stopifnot(
+  nrow(cif_data) > 0,
+  !anyNA(cif_data$CS_group),
+  all(cif_data$event_status %in% 0:2)
+)
+
+# ============================================================
+# 4. Summarize participants and outcomes
+# ============================================================
+
+group_summary <- cif_data |>
+  group_by(CS_group, .drop = FALSE) |>
+  summarise(
+    Participants = n(),
+    Hip_fractures = sum(event_status == 1),
+    Competing_deaths = sum(event_status == 2),
+    Censored = sum(event_status == 0),
+    .groups = "drop"
+  )
+
+print(group_summary)
+
+if (any(group_summary$Participants == 0)) {
+  stop("At least one contrast sensitivity group has no participants.")
+}
+
+# ============================================================
+# 5. Estimate unadjusted cumulative incidence
+#    0 = censoring; 1 = hip fracture; 2 = competing death
+# ============================================================
+
+cif_fit <- cmprsk::cuminc(
+  ftime = cif_data$followup_years,
+  fstatus = cif_data$event_status,
+  group = cif_data$CS_group,
+  cencode = 0
+)
+
+# Gray's tests for hip fracture and competing death
+print(cif_fit$Tests)
+
+# Extract global Gray's test for hip fracture (event 1)
+gray_p <- NA_real_
+
+if (
+  !is.null(cif_fit$Tests) &&
+  "1" %in% rownames(cif_fit$Tests)
+) {
+  gray_p <- unname(cif_fit$Tests["1", "pv"])
+}
+
+gray_label <- if (is.na(gray_p)) {
+  "Gray's test: unavailable"
+} else if (gray_p < 0.001) {
+  "Gray's test: P < .001"
+} else {
+  paste0(
+    "Gray's test: P = ",
+    sub("^0", "", sprintf("%.3f", gray_p))
+  )
+}
+
+# ============================================================
+# 6. Extract hip fracture curves only
+#    cuminc names combine group label and event code
+# ============================================================
+
+curve_data <- bind_rows(
+  lapply(group_labels, function(group_name) {
+
+    curve_name <- paste(group_name, "1")
+    curve <- cif_fit[[curve_name]]
+
+    # A group without hip fractures has cumulative incidence 0
+    if (is.null(curve)) {
+      return(
+        data.frame(
+          time = c(
+            0,
+            max(
+              cif_data$followup_years[
+                cif_data$CS_group == group_name
+              ]
+            )
+          ),
+          cumulative_incidence = c(0, 0),
+          CS_group = group_name
+        )
+      )
+    }
+
+    data.frame(
+      time = curve$time,
+      cumulative_incidence = curve$est,
+      CS_group = group_name
+    )
+  })
+) |>
+  mutate(
+    CS_group = factor(CS_group, levels = group_labels)
+  )
+
+# ============================================================
+# 7. Number at risk
+#    Alive, hip fracture–free, and under observation
+#    immediately before each displayed time
+# ============================================================
+
+x_max <- ceiling(max(cif_data$followup_years) / 5) * 5
+risk_times <- seq(0, x_max, by = 5)
+
+risk_data <- bind_rows(
+  lapply(group_labels, function(group_name) {
+
+    group_times <- cif_data$followup_years[
+      cif_data$CS_group == group_name
+    ]
+
+    data.frame(
+      CS_group = group_name,
+      time = risk_times,
+      n_risk = vapply(
+        risk_times,
+        function(t) sum(group_times >= t),
+        integer(1)
+      )
+    )
+  })
+) |>
+  mutate(
+    CS_group = factor(CS_group, levels = group_labels)
+  )
+
+# ============================================================
+# 8. Create cumulative incidence plot
+# ============================================================
+
+caption_text <- paste0(
+  "Unadjusted cumulative incidence; death before hip fracture ",
+  "was treated as a competing event.\n",
+  "Included participants: ",
+  format(nrow(cif_data), big.mark = ","),
+  "; excluded for missing or invalid required data: ",
+  format(nrow(cif_base) - nrow(cif_data), big.mark = ","),
+  "."
+)
+
+cif_plot <- ggplot(
+  curve_data,
+  aes(
+    x = time,
+    y = cumulative_incidence,
+    color = CS_group,
+    group = CS_group
+  )
+) +
+  # cuminc supplies all corners of the step curves
+  geom_line(linewidth = 0.9) +
+  scale_color_manual(
+    values = group_colors,
+    breaks = group_labels,
+    drop = FALSE
+  ) +
+  scale_x_continuous(
+    limits = c(0, x_max),
+    breaks = risk_times,
+    expand = expansion(mult = c(0.01, 0.01))
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent(accuracy = 1),
+    limits = c(0, NA),
+    expand = expansion(mult = c(0, 0.08))
+  ) +
+  labs(
+    title = paste(
+      "eFigure 2. Cumulative Incidence of Hip Fracture",
+      "by Baseline Contrast Sensitivity"
+    ),
+    subtitle = gray_label,
+    x = "Follow-up time (years)",
+    y = "Cumulative incidence of hip fracture",
+    color = "Contrast sensitivity percentile",
+    caption = caption_text
+  ) +
+  theme_classic(base_size = 12) +
+  theme(
+    legend.position = "top",
+    legend.text = element_text(size = 9),
+    plot.caption = element_text(
+      size = 9,
+      hjust = 0,
+      margin = margin(t = 10)
+    )
+  ) +
+  guides(
+    color = guide_legend(nrow = 2, byrow = TRUE)
+  )
+
+# ============================================================
+# 9. Create risk table
+# ============================================================
+
+risk_plot <- ggplot(
+  risk_data,
+  aes(
+    x = time,
+    y = CS_group,
+    label = n_risk,
+    color = CS_group
+  )
+) +
+  geom_text(size = 3.5) +
+  scale_color_manual(
+    values = group_colors,
+    guide = "none",
+    drop = FALSE
+  ) +
+  scale_x_continuous(
+    limits = c(0, x_max),
+    breaks = risk_times,
+    expand = expansion(add = c(0.75, 0.35))
+  ) +
+  scale_y_discrete(
+    limits = rev(group_labels),
+    drop = FALSE
+  ) +
+  labs(
+    title = "Number at risk",
+    subtitle = "Alive and hip fracture–free",
+    x = "Follow-up time (years)",
+    y = NULL
+  ) +
+  theme_classic(base_size = 11) +
+  theme(
+    axis.line = element_blank(),
+    axis.ticks = element_blank(),
+    axis.text.y = element_text(color = "black"),
+    plot.title = element_text(size = 12),
+    plot.subtitle = element_text(size = 10)
+  )
+
+# ============================================================
+# 10. Combine and display
+# ============================================================
+risk_plot <- risk_plot +
+  theme(
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    axis.title.x = element_blank()
+  )
+
+# Recombine and display
+combined_cif_plot <- (cif_plot / risk_plot) +
+  plot_layout(heights = c(3, 1.2))
+
+print(combined_cif_plot)
+# ============================================================
+# 11. Save high-resolution figure
+# ============================================================
+
+ggsave(
+  filename = "CIF_contrast_sensitivity_5groups.jpg",
+  plot = combined_cif_plot,
+  width = 12,
+  height = 8,
+  units = "in",
+  dpi = 600,
+  device = "jpeg",
+  quality = 100,
+  bg = "white"
+)
+
+
+```
+
+#### Fine-Gray model eTable 6.1
+
+```{r}
+
+
+extract_cs <- function(object) {
+  
+  b <- coef(object$fit)
+  se <- sqrt(diag(vcov(object$fit)))
+  
+  terms <- c("CS_before10", "CS_after10")
+  
+  if (!all(terms %in% names(b))) {
+    stop("Contrast sensitivity coefficients not found.")
+  }
+  
+  p <- 2 * pnorm(
+    abs(b[terms] / se[terms]),
+    lower.tail = FALSE
+  )
+  
+  data.frame(
+    model = object$model_name,
+    before_shr_ci = format_shr_ci(
+      b["CS_before10"],
+      se["CS_before10"]
+    ),
+    before_p = format_p(p["CS_before10"]),
+    after_shr_ci = format_shr_ci(
+      b["CS_after10"],
+      se["CS_after10"]
+    ),
+    after_p = format_p(p["CS_after10"]),
+    row.names = NULL
+  )
+}
+
+fg_table3_data <- bind_rows(
+  lapply(fg_models, extract_cs)
+)
+
+fg_table3 <- fg_table3_data |>
+  gt() |>
+  tab_header(
+    title = paste(
+      "eTable 6.1. Association Between Contrast Sensitivity",
+      "and Hip Fracture: Fine–Gray Models"
+    )
+  ) |>
+  cols_label(
+    model = "Model",
+    before_shr_ci = "HR (95% CI)",
+    before_p = "P value",
+    after_shr_ci = "HR (95% CI)",
+    after_p = "P value"
+  ) |>
+  tab_spanner(
+    label = "Follow-up <10 years",
+    columns = c(before_shr_ci, before_p)
+  ) |>
+  tab_spanner(
+    label = "Follow-up ≥10 years",
+    columns = c(after_shr_ci, after_p)
+  ) |>
+  cols_align(
+    align = "left",
+    columns = model
+  ) |>
+  cols_align(
+    align = "center",
+    columns = -model
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "HRs are per 10-point higher baseline contrast sensitivity.",
+      "Death before hip fracture was treated as a competing event.",
+      "Model 1 was unadjusted and unstratified.",
+      "Models 2 and 3 were stratified jointly by age group and",
+      "fracture history after age 50, with coefficients for",
+      "chair stand time, grip strength, and walking speed",
+      "varying linearly with follow-up time in years."
+    )
+  )
+
+fg_table3
+
+```
+
+#### Fine-Gray eTable 6.2
+
+```{r}
+# ============================================================
+# 6. Supplementary-table labels
+# ============================================================
+
+variable_labels <- c(
+  V1CAT = "Cataract",
+  V1BMI = "Body mass index",
+  V1ACCORR = "Corrected visual acuity",
+  V1GLAS = "Glasses use",
+  V1FALL = "Fall during the previous 12 months",
+  V1SHT3MS = "Short MMSE score",
+  V1EDUC = "Education, years",
+  V1SMOKE = "Smoking status",
+  V1LIFDRY_Z = "Lifetime alcohol use, per SD",
+  V1EXER ="Take walks for exercise",
+  V1TTLFWT_Z = "Intensity-weighted lifetime physical activity, per SD",
+  V1CHRTM = "Time to complete 5 chair stands",
+  V1GRPAVG = "Grip strength",
+  V1WLKSPD = "Walking speed",
+  V1OESUSE ="Oral estrogen use",
+  V1STRUSE ="Steroid pills use",
+  V1LNBNZ="Long-acting benzodiazepine use in the past 12 months",
+  V1SZUSE="Seizure medication use",
+  V1THIUSE = "Thiazide use",
+    V1THYUSE = "Thyroid hormones use",
+    V1VTDUSE  = "Vitamin D use ",
+    V1CAUSE  = "Calcium supplement use",
+  
+  
+  V1ANTDEP="Taken antidepressants in the past 12 mo",
+  V1COMP2="Self-rated overall health",
+    charlson = "Comorbidity score"
+)
+
+ 
+
+
+label_fg_term_2 <- function(term, adjusted) {
+  
+  if (term == "CS_before10") {
+    return("Contrast sensitivity, <10 years (per 10 points)")
+  }
+  
+  if (term == "CS_after10") {
+    return("Contrast sensitivity, ≥10 years (per 10 points)")
+  }
+  
+  for (v in tv_vars) {
+    
+    if (term == paste0(v, "_time")) {
+      return(paste0(
+        variable_labels[[v]],
+        " × follow-up time"
+      ))
+    }
+    
+    # if (adjusted && term == v) {
+    #   return(paste0(
+    #     variable_labels[[v]],
+    #     " (main effect at baseline)"
+    #   ))
+    # }
+  }
+  
+  keys <- names(variable_labels)
+  keys <- keys[order(nchar(keys), decreasing = TRUE)]
+  
+  for (v in keys) {
+    if (startsWith(term, v)) {
+      
+      suffix <- substring(term, nchar(v) + 1L)
+      
+      if (nzchar(suffix)) {
+        return(paste0(
+          variable_labels[[v]],
+          ": ",
+          suffix
+        ))
+      }
+      
+      return(variable_labels[[v]])
+    }
+  }
+  
+  term
+}
+
+
+# ============================================================
+# 7. Supplementary table
+# Exponentiated estimates and CIs for ALL coefficient rows,
+# including time-interaction terms.
+# No coefficient/SE columns or stratification rows.
+# ============================================================
+
+extract_all <- function(object) {
+  
+  b <- coef(object$fit)
+  se <- sqrt(diag(vcov(object$fit)))
+  
+  p <- 2 * pnorm(
+    abs(b / se),
+    lower.tail = FALSE
+  )
+  
+  display_term <- vapply(
+    names(b),
+    label_fg_term_2,
+    #lable_fg_term,
+    character(1),
+    adjusted = object$adjusted,
+    USE.NAMES = FALSE
+  )
+  
+  data.frame(
+    model = object$model_name,
+    variable = display_term,
+    shr_ci = format_shr_ci(
+      unname(b),
+      unname(se)
+    ),
+    p_display = format_p(unname(p)),
+    row.names = NULL
+  )
+}
+
+fg_supplement_data <- bind_rows(
+  lapply(fg_models, extract_all)
+)
+
+fg_supplement <- fg_supplement_data |>
+  gt(groupname_col = "model") |>
+  tab_header(
+    title = paste(
+      "eTable 6.2. Detailed Results From Unadjusted, Partially Adjusted, and Fully Adjusted Piecewise Cox Regression Models for Hip Fracture",
+      "Fine–Gray Models"
+    )
+  ) |>
+  cols_label(
+    variable = "Variable / term",
+    shr_ci = "HR (95% CI)",
+    p_display = "P value"
+  ) |>
+  cols_align(
+    align = "left",
+    columns = variable
+  ) |>
+  cols_align(
+    align = "center",
+    columns = c(shr_ci, p_display)
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "Contrast sensitivity HRs are per 10-point increase.",
+      "Other continuous main effects are per one unit of their",
+      "modelled scale. Factor estimates compare each listed category",
+      "with its reference category. Stratification terms have no coefficient."
+    )
+  ) 
+# |>
+#   tab_source_note(
+#     source_note = paste(
+#       "Follow-up time is measured in years.",
+#       "For chair stand time, grip strength, and walking speed,",
+#       "main-effect HRs refer to time zero.",
+#       "For rows labelled × follow-up time, estimates are",
+#       "exp(beta_time), representing the multiplicative change",
+#       "in the variable's HR per additional year.",
+#       "These interaction multipliers are not HRs at a",
+#       "particular follow-up time.",
+#       "The time-specific HR is",
+#       "exp[beta_main + beta_time × follow-up time]."
+#     )
+#   ) |>
+#   tab_source_note(
+#     source_note = paste(
+#       "Models 2 and 3 were stratified jointly by age group and",
+#       "fracture history after age 50.",
+#       "Model 1 was unadjusted and unstratified.",
+#       "Each model uses its own complete-case sample.",
+#       "Confidence intervals use participant-clustered robust",
+#       "standard errors."
+#     )
+#   )
+
+fg_supplement
+
+
+```
+
+### 3. Add BMD as a covariate
+
+#### Add BMD eTable 7.1
+
+```{r}
+
+## Sensitivity add femoral neck BMD at V2
+
+
+stopifnot("V2FND" %in% names(hip_split))
+
+# Add V2FND to the EXISTING piecewise formulas.
+# This retains all other terms, including BMI and strata().
+
+cox_unadj_piecewise
+
+
+cox_m1_bmd <- coxph(
+  update(formula(cox_unadj_piecewise), . ~ . + V2FND),
+  data = hip_split,
+  ties = cox_piecewise_m2$method,
+  tt = time_linear,
+  x = TRUE
+)
+
+
+
+cox_m2_bmd <- coxph(
+  update(formula(cox_piecewise_m2), . ~ . + V2FND),
+  data = hip_split,
+  ties = cox_piecewise_m2$method,
+  tt = time_linear,
+  x = TRUE
+)
+
+cox_m3_bmd <- coxph(
+  update(formula(cox_piecewise_m3), . ~ . + V2FND),
+  data = hip_split,
+  ties = cox_piecewise_m3$method,
+  tt = time_linear,
+  x = TRUE
+)
+
+bmd_models <- list(
+  "Model 1: unadjusted + BMD" = cox_m1_bmd,
+  "Model 2: partially adjusted + BMD" = cox_m2_bmd,
+  "Model 3: fully adjusted + BMD" = cox_m3_bmd
+)
+
+format_p <- function(p) {
+  ifelse(p < 0.001, "<.001", sprintf("%.3f", p))
+}
+
+format_hr_ci <- function(beta, se) {
+  sprintf(
+    "%.3f (%.3f–%.3f)",
+    exp(beta),
+    exp(beta - 1.96 * se),
+    exp(beta + 1.96 * se)
+  )
+}
+
+# ============================================================
+# Table 6.1: contrast sensitivity only, per 10 score points
+# ============================================================
+
+get_bmd_cs <- function(fit, model_name) {
+  s <- summary(fit)
+  cs_terms <- c("CS_before10", "CS_after10")
+  
+  if (!all(cs_terms %in% rownames(s$coefficients))) {
+    stop("Contrast sensitivity terms missing in ", model_name)
+  }
+  
+  beta <- s$coefficients[cs_terms, "coef"]
+  se <- s$coefficients[cs_terms, "se(coef)"]
+  p <- s$coefficients[cs_terms, "Pr(>|z|)"]
+  
+  data.frame(
+    model = model_name,
+    n = s$n,
+    hip_fractures = s$nevent,
+    period = c("<10 years", "≥10 years"),
+    hr_ci = format_hr_ci(10 * beta, 10 * se),
+    p_display = format_p(p),
+    row.names = NULL
+  )
+}
+
+bmd_cs_data <- imap_dfr(bmd_models, get_bmd_cs) |>
+  pivot_wider(
+    names_from = period,
+    values_from = c(hr_ci, p_display),
+    names_glue = "{.value}_{period}"
+  )
+
+bmd_cs_table <- bmd_cs_data |>
+  dplyr::select(
+    -tidyselect::any_of(c("N", "Hip fractures", "n", "hip_fractures"))
+  ) |>
+  gt() |>
+  tab_header(
+    title = paste(
+      "eTable 7.1 Association Between Contrast Sensitivity and",
+      "Hip Fracture with Additional Adjustment for Femoral Neck BMD"
+    )
+  ) |>
+  cols_label(
+    model = "Model",
+    `hr_ci_<10 years` = "HR (95% CI)",
+    `p_display_<10 years` = "P value",
+    `hr_ci_≥10 years` = "HR (95% CI)",
+    `p_display_≥10 years` = "P value"
+  ) |>
+  tab_spanner(
+    label = "Follow-up <10 years",
+    columns = c(
+      `hr_ci_<10 years`,
+      `p_display_<10 years`
+    )
+  ) |>
+  tab_spanner(
+    label = "Follow-up ≥10 years",
+    columns = c(
+      `hr_ci_≥10 years`,
+      `p_display_≥10 years`
+    )
+  ) |>
+  cols_align(align = "left", columns = model) |>
+  cols_align(align = "center", columns = -model) |>
+  tab_source_note(
+    source_note = paste(
+      "Contrast sensitivity HRs are per 10-point higher",
+      "baseline score. V2FND is femoral neck BMD measured",
+      "at visit 2 and is used here as an approximate baseline",
+      "BMD measure."
+    )
+  )
+
+bmd_cs_table
+```
+
+#### Add BMD eTable 7.2
+
+```{r}
+# ============================================================
+# ETable 7.2: all coefficients in Models 2 and 3
+# ============================================================
+
+label_bmd_term <- function(term) {
+  term <- as.character(term)
+  
+  if (term == "V2FND") {
+    return("Femoral neck BMD at visit 2")
+  }
+  
+  # Uses the label_model_term() function from your
+  # previous supplementary table code.
+  label_model_term(term)
+}
+
+get_bmd_all <- function(fit, model_name) {
+  s <- summary(fit)
+  coefs <- s$coefficients
+  
+  terms <- rownames(coefs)
+  beta <- coefs[, "coef"]
+  se <- coefs[, "se(coef)"]
+  p <- coefs[, "Pr(>|z|)"]
+  
+  multiplier <- ifelse(
+    terms %in% c("CS_before10", "CS_after10"),
+    10,
+    1
+  )
+  
+  result <- data.frame(
+    model = model_name,
+    variable = vapply(
+      terms,
+      label_fg_term,
+      character(1),
+      USE.NAMES = FALSE
+    ),
+
+    hr_ci = format_hr_ci(
+      multiplier * beta,
+      multiplier * se
+    ),
+    p_display = format_p(p),
+    row.names = NULL
+  )
+  
+  # Place the two contrast sensitivity rows together first.
+  cs_rows <- which(
+    terms %in% c("CS_before10", "CS_after10")
+  )
+  other_rows <- which(
+    !terms %in% c("CS_before10", "CS_after10")
+  )
+  
+  result[c(cs_rows, other_rows), , drop = FALSE]
+}
+
+bmd_supplement_data <- imap_dfr(
+  bmd_models,
+  get_bmd_all
+)
+
+rownames(bmd_supplement_data) <- NULL
+
+bmd_supplement_table <- bmd_supplement_data |>
+  gt(
+    groupname_col = "model",
+    rowname_col = NULL
+  ) |>
+  tab_header(
+    title = paste(
+      "eTable 7.2 Detailed Results From Unadjusted, Partially Adjusted, and Fully Adjusted Piecewise Cox Regression Models of the Association Between Baseline Contrast Sensitivity and Hip Fracture ",
+      "with Additional Adjustment for Femoral Neck BMD"
+    )
+  ) |>
+  cols_label(
+    variable = "Variable",
+    hr_ci = "HR (95% CI)",
+    p_display = "P value"
+  ) |>
+  cols_align(
+    align = "left",
+    columns = variable
+  ) |>
+  cols_align(
+    align = "center",
+    columns = c(
+      hr_ci, p_display
+    )
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "Contrast sensitivity estimates are per 10-point",
+      "higher baseline score. Other continuous-variable",
+      "estimates are per one unit in their modelled scale.",
+      "Femoral neck BMD was measured at visit 2."
+    )
+  )
+
+bmd_supplement_table
+
+```
+
+### 4. Landmark analysis conducted using visit 2 as the baseline and the start of follow-up
+
+```{r}
+
+
+### Sensitivity land mark from visit 2.
+
+v2_baseline_variables <- v2vision |>
+  left_join(v1vision, by = "ID") |>
+  left_join(v2BMI, by = "ID") |>
+  left_join(v1MMSE, by = "ID") |>
+  left_join(v1demo, by = "ID") |>
+  left_join(v2demo, by = "ID") |>
+  left_join(v1lifestyle, by = "ID") |>
+  left_join(v2lifestyle, by = "ID") |>
+  left_join(v2physical_performance, by = "ID") |> 
+  left_join(v1physical_performance, by = "ID") |> 
+  left_join(v1fall_prefx,by="ID") |> 
+  left_join(v2fall_prefx,by="ID") |> 
+  left_join(bmd,by="ID") |> 
+  left_join(v2charlson,by="ID") |> 
+  left_join(v1meds,by="ID") |> 
+  left_join(v1qol,by="ID") |> 
+  
+  mutate(
+    # Standardise continuous variables
+    across(
+      c(
+        V1TTLFWT,
+        V1LIFDRY,
+      ),
+      ~ as.numeric(scale(.x)),
+      .names = "{.col}_Z"
+    )
+  ) |> mutate(
+    age_group = cut(
+      V2AGE,
+      breaks = c(65, 70, 75, 80, Inf),
+      labels = c("65–<70", "70–<75", "75–<80","80+"),
+      right = FALSE
+    )
+  )
+
+
+names(v2_baseline_variables)
+table(v2_baseline_variables$V1COMP2)
+
+
+v2_frac_vision<-frac2 |> left_join(v2_baseline_variables,by="ID")|> select(ID,V1CSAVG,V2CSAVG, V1ACCORR,V2ACCORR, V1CHRTM, V2CHRTM, V2EXER, everything()) |> 
+  mutate(V2CSAVG=ifelse(is.na(V2CSAVG),V1CSAVG, V2CSAVG)) |>  
+  mutate(V2ACCORR=ifelse(is.na(V2ACCORR),V1ACCORR, V2ACCORR)) |> 
+  mutate(V2CHRTM=ifelse(is.na(V2CHRTM),V1CHRTM, V2CHRTM)) |> 
+  mutate(V2EXER=ifelse(is.na(V2EXER),V1EXER, V2EXER))
+
+table(v2_frac_vision$V2HIPI, useNA='ifany')
+table(v2_frac_vision$V2HIPI, useNA='ifany')
+table(v2_frac_vision$V1COMP2, useNA='ifany')
+
+
+sum(is.na(v2_frac_vision$V2CSAVG))
+sum(!is.na(v2_frac_vision$V2CSAVG))
+## V2CSAVG only has 527 values, use visit 1 value to replace NA
+
+sum(is.na(v2_frac_vision$V2ACCORR))
+sum(!is.na(v2_frac_vision$V2ACCORR))
+
+sum(is.na(v2_frac_vision$V2CHRTM))
+
+
+# tab <- with(v2_frac_vision , table(V2EXER, V2HIPI))
+# tab
+# result <- chisq.test(tab)
+# result
+
+
+v2_frac_vision <- v2_frac_vision |>
+  mutate(
+    
+      age_group = factor(
+      age_group
+    ),
+    
+    V1SMOKE = factor(
+      V1SMOKE,
+      levels = c(0,1,2),
+      labels = c("Never", "Past","Current")
+    ),
+    
+    V1CAT = factor(
+      V1CAT,
+      levels = c(0, 1),
+      labels = c("No", "Yes")
+    ),
+    
+    V2FALL = factor(
+      V2FALL,
+      levels = c(0, 1),
+      labels = c("No", "Yes")
+    ),
+    
+      V2EXER = factor(
+      V2EXER,
+      levels = c(0, 1),
+      labels = c("No", "Yes")
+    ),
+    
+    
+     V1OESUSE = factor( # oral estrogen use
+      V1OESUSE,
+      levels = c(0,1,2),
+      labels = c("Never", "Past","Current")
+      ),
+    
+           
+      V1STRUSE = factor(   #Steroid pills use
+      V1STRUSE,
+      levels = c(0,1,2),
+      labels = c("Never", "Past","Current")
+      ),
+    
+        ##seizure medication
+  
+      V1SZUSE = factor(   #Seizure medication
+      V1SZUSE,
+      levels = c(0,1,2),
+      labels = c("Never", "Past","Current")
+      ),
+    
+    
+     # Thiazide use
+    
+      V1THIUSE = factor(
+      V1THIUSE,
+      levels = c(0,1,2),
+      labels = c("Never", "Past","Current")
+      ),
+    
+    # Thyroid hormones use
+    
+      V1THYUSE = factor(
+      V1THYUSE,
+      levels = c(0,1,2),
+      labels = c("Never", "Past","Current")
+      ),
+    
+    # Vitamin D use
+    
+        
+      V1VTDUSE = factor(
+      V1VTDUSE,
+      levels = c(0,1,2),
+      labels = c("Never", "Past","Current")
+      ),
+    
+    # Calcium supplement use
+    
+      V1CAUSE = factor(
+      V1CAUSE,
+      levels = c(0,1,2),
+      labels = c("Never", "Past","Current")
+      ),
+    
+    
+      V1LNBNZ= factor(    #LONG-ACT BENZODIAZAPINE USE PAST 12 MO
+      V1LNBNZ,
+      levels = c(0, 1),
+      labels = c("No", "Yes")
+    ),
+
+      V1ANTDEP= factor(    #ANTIDEPRESSANT USE PAST 12 MO
+      V1ANTDEP,
+      levels = c(0, 1),
+      labels = c("No", "Yes")
+    ),
+    
+    
+    V1FX50 = factor(
+      V1FX50,
+      levels = c(0, 1),
+      labels = c("No", "Yes")
+    ),
+    # This has been done in the qol dataset directly, not need here.
+    # V1COMP2 = factor(
+    # V1COMP2,
+    # levels = c(1,2,3),
+    # labels = c("Execellent/good", "Fair","Poor/very poor")
+    # ),
+    
+    V1GLAS = factor(
+      V1GLAS,
+      levels = c(1,2,3,4,5,6),
+      labels = c("Always wears regular lenses", "Wears for distance only","Wears for reading/near viewing only",
+                 "Does not wear","Always wears bifocals","Different glasses for distance and near")
+    )
+   )
+
+
+###############################################
+
+## V2 piecewise
+
+
+## prepare the dataset
+
+hip_split_v2 <- survSplit(
+  Surv(V2HIPF, V2HIPI) ~ .,
+  data = v2_frac_vision,
+  cut = 10 * 365.25,
+  start = "tstart",
+  end = "tstop",
+  event = "hip_event",
+  episode = "follow_period"
+)
+
+hip_split_v2 <- hip_split_v2 |>
+  mutate(
+    follow_period = factor(
+      follow_period,
+      levels = c(1, 2),
+      labels = c("<10 years", "10+ years")
+    ),
+    
+    # Period-specific contrast-sensitivity variables
+    CS_before10 = if_else(
+      follow_period == "<10 years",
+      V2CSAVG,
+      0
+    ),
+    
+    CS_after10 = if_else(
+      follow_period == "10+ years",
+      V2CSAVG,
+      0
+    )
+  )
+
+hip_split_v2 |>
+  group_by(follow_period) |>
+  summarise(
+    intervals = n(), #counts the number of rows within each follow_period, saves the count in the column 'intervals'
+    participants = n_distinct(ID),
+    hip_fractures = sum(hip_event == 1, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+
+## unadjust piecewise Cox
+
+cox_unadj_piecewise_v2 <- coxph(
+  Surv(tstart, tstop, hip_event) ~
+    CS_before10 +
+    CS_after10,
+  data = hip_split_v2,
+  x = TRUE
+)
+
+summary( cox_unadj_piecewise_v2)
+
+## Model 2
+
+cox_adj_m2_v2<-coxph(Surv(V2HIPF,V2HIPI)~V2CSAVG +
+                       age_group +
+                       V1CAT+
+                       V2BMI +
+                       V2ACCORR +
+                       V2FALL +
+                       V1FX50 +
+                       V1SHT3MS +
+                       V1LIFDRY_Z +
+                       V2CHRTM +
+                       V2GRPAVG +
+                       V2FND +
+                       V2WLKSPD+
+                       V1OESUSE+
+                       V1THIUSE+
+                       V1CAUSE,
+                     data = v2_frac_vision,
+                     ties = "efron",
+                     x = TRUE)
+
+summary(cox_adj_m2_v2)
+cox.zph(cox_adj_m2_v2)
+
+## We see for regular Cox model, for the exposure, the proprotional hazard assumpiton was also not hold.
+
+# Time transformation:
+# t is the event time in days since baseline.
+# Center at 10 years so the original covariate coefficients
+# represent their effects at 10 years.
+time_linear <- function(x, t, ...) {
+  x * (t / 365.25 - 10)
+}
+
+cox_piecewise_m2_v2 <- coxph(
+  Surv(tstart, tstop, hip_event) ~
+    CS_before10 +
+    CS_after10 +
+    age_group +
+    V1CAT +
+    V2BMI +
+    V2ACCORR +
+    V2FALL +
+    strata(V1FX50) +
+    V1SHT3MS +
+    V1LIFDRY_Z +
+    V2CHRTM +
+    V2GRPAVG +
+    V2WLKSPD +
+    V2FND+
+    V1OESUSE+
+    V1THIUSE +
+    V1CAUSE +
+    tt(V2CHRTM) +
+    tt(V2FND) +
+    tt(V2WLKSPD),
+  data = hip_split_v2,
+  tt = list(
+    time_linear,
+    time_linear,
+    time_linear
+  ),
+  ties = "efron",
+  x = TRUE
+)
+
+summary(cox_piecewise_m2_v2)
+
+
+
+######## Model 3
+
+#names(v2_frac_vision)
+
+cox_adj_m3_v2<-coxph(Surv(V2HIPF,V2HIPI)~
+                    V2CSAVG+
+                    age_group+
+                    V1CAT+
+                    V2BMI+
+                    V2ACCORR+
+                    V1GLAS+
+                    V2FALL+
+                    strata(V1FX50)+
+                    V1SHT3MS+ 
+                    V1EDUC+
+                    V1SMOKE+
+                    V1LIFDRY_Z+
+                    V2EXER+
+                    V1TTLFWT_Z+
+                    V2CHRTM+
+                    V2GRPAVG +
+                    V2WLKSPD+
+                    V1OESUSE+
+                    V1STRUSE+
+                    V1SZUSE+ 
+                     V1THIUSE +
+                    V1THYUSE +
+                    V1VTDUSE +
+                    V1CAUSE +  
+                    V1LNBNZ+
+                    V1ANTDEP+
+                    
+                    V1COMP2+
+                    charlson+
+                    V2FND
+                  ,
+                  data=v2_frac_vision)
+
+summary(cox_adj_m3_v2)
+
+ph_test_m3_v2 <- cox.zph(
+  cox_adj_m3_v2,
+  terms     = TRUE,
+  singledf  = FALSE
+)
+ph_test_m3_v2
+
+
+## Piecewise model for model3
+
+cox_piecewise_m3_v2 <- coxph(
+  Surv(tstart, tstop, hip_event) ~
+    CS_before10 +
+    CS_after10 +
+    age_group +
+    V1CAT +
+    V2BMI +
+    V2ACCORR +
+    V1GLAS +
+    V2FALL +
+    V1FX50 +
+    V1SHT3MS +
+    V1EDUC +
+    V1SMOKE +
+    V1LIFDRY_Z +
+    V2EXER+
+    V1TTLFWT_Z +
+    V2CHRTM +
+    V2GRPAVG +
+    V2WLKSPD +
+    charlson +
+    V1OESUSE+
+    strata(V1STRUSE)+
+    
+     V1THIUSE +
+     V1THYUSE +
+     V1VTDUSE +
+     V1CAUSE +
+    V1LNBNZ+
+    V1ANTDEP+
+    V1SZUSE+
+    V1COMP2+
+    V2FND+
+    tt(V2CHRTM) +
+    tt(V2FND) +
+    tt(V2WLKSPD),
+  data = hip_split_v2,
+  tt = list(
+    time_linear,
+    time_linear,
+    time_linear
+  ),
+  ties = "efron",
+  x = TRUE
+)
+
+summary(cox_piecewise_m3_v2)
+
+```
+
+#### eTable 8.1, landmark cohort
+
+```{r}
+get_cs_results <- function(fit, model_label) {
+  
+  s <- summary(fit)
+  cs_terms <- c("CS_before10", "CS_after10")
+  
+  if (!all(cs_terms %in% rownames(s$coefficients))) {
+    stop(
+      "Missing CS_before10 or CS_after10 in ",
+      model_label
+    )
+  }
+  
+  beta <- s$coefficients[cs_terms, "coef"]
+  se <- s$coefficients[cs_terms, "se(coef)"]
+  p <- s$coefficients[cs_terms, "Pr(>|z|)"]
+  
+  data.frame(
+    model = model_label,
+    period = c("<10 years", "≥10 years"),
+    hr = exp(10 * beta),
+    lower = exp(10 * (beta - 1.96 * se)),
+    upper = exp(10 * (beta + 1.96 * se)),
+    p = p,
+    row.names = NULL
+  )
+}
+
+table3_data <- bind_rows(
+  get_cs_results(
+    cox_unadj_piecewise_v2,
+    "Model 1: unadjusted"
+  ),
+  get_cs_results(
+    cox_piecewise_m2_v2,
+    "Model 2: partially adjusted"
+  ),
+  get_cs_results(
+    cox_piecewise_m3_v2,
+    "Model 3: fully adjusted"
+  )
+) |>
+  mutate(
+    hr_ci = sprintf(
+      "%.3f (%.3f–%.3f)",
+      hr, lower, upper
+    ),
+    p_display = if_else(
+      p < 0.001,
+      "<.001",
+      sprintf("%.3f", p)
+    )
+  ) |>
+  select(model, period, hr_ci, p_display) |>
+  pivot_wider(
+    names_from = period,
+    values_from = c(hr_ci, p_display),
+    names_glue = "{.value}_{period}"
+  )
+
+table3_v2 <- table3_data |>
+  gt() |>
+  tab_header(
+    title = paste(
+      "eTable 8.1 Detailed Results From Unadjusted, Partially Adjusted, and Fully Adjusted Piecewise Cox Regression Models for",
+      "Hip Fracture With Visit 2 as Baseline"
+    )
+  ) |>
+  cols_label(
+    model = "Model",
+    `hr_ci_<10 years` = "HR (95% CI)",
+    `p_display_<10 years` = "P value",
+    `hr_ci_≥10 years` = "HR (95% CI)",
+    `p_display_≥10 years` = "P value"
+  ) |>
+  tab_spanner(
+    label = "Follow-up <10 years",
+    columns = c(
+      `hr_ci_<10 years`,
+      `p_display_<10 years`
+    )
+  ) |>
+  tab_spanner(
+    label = "Follow-up ≥10 years",
+    columns = c(
+      `hr_ci_≥10 years`,
+      `p_display_≥10 years`
+    )
+  ) |>
+  cols_align(
+    align = "left",
+    columns = model
+  ) |>
+  cols_align(
+    align = "center",
+    columns = -model
+  ) |>
+  tab_source_note(
+    source_note = "HRs are reported per 10-point higher contrast sensitivity score.
+      Visit 2 measurements were used when available, and visit 1 measurements were used otherwise. Follow-up began at visit 2, and the <10-year and ≥10-year intervals refer to time since that visit."
+    
+  ) |>
+  tab_source_note(
+    source_note ="Model 2 adjusted for age group, cataract status, body mass index, corrected visual acuity, falls in the preceding 12 months, short Mini-Mental State Examination score, standardized lifetime alcohol consumption, time to complete five chair stands, grip strength, walking speed, oral estrogen use, thiazide use, calcium supplement use, and visit 2 femoral neck bone mineral density (BMD). The model was stratified by history of fracture after age 50. Chair stand time, femoral neck BMD, and walking speed were modelled with time-varying coefficients through interactions with follow-up time."
+  ) |>
+  tab_source_note(
+    source_note ="Model 3 additionally adjusted for glasses use, walking for exercise, years of education, steroid pills use, thyroid hormone use, vitamin D use, antiseizure medication use, long-acting benzodiazepine and antidepressant use in the preceding 12 months, smoking status, standardized intensity-weighted lifetime physical activity, self-rated overall health, and the Comorbidity score. It used the same stratification and time-varying coefficient specifications as Model 2."
+  )
+
+
+table3_v2
+```
+
+#### eTable 8.2 landmark cohort
+
+```{r}
+# ============================================================
+# Supplementary table: ALL coefficients in Models 1–3
+# ============================================================
+
+
+get_all_cox_coefficients <- function(fit, model_label) {
+  
+  s <- summary(fit)
+  coefficient_table <- s$coefficients
+  
+  terms <- rownames(coefficient_table)
+  beta <- coefficient_table[, "coef"]
+  se <- coefficient_table[, "se(coef)"]
+  p <- coefficient_table[, "Pr(>|z|)"]
+  
+  # Only the two contrast sensitivity terms are rescaled.
+  multiplier <- ifelse(
+    terms %in% c("CS_before10", "CS_after10"),
+    10,
+    1
+  )
+  
+  displayed_terms <- vapply(
+    terms,
+    label_fg_term,
+    character(1),
+    USE.NAMES = FALSE
+  )
+  
+  data.frame(
+    model = model_label,
+    variable = displayed_terms,
+    # coefficient = sprintf(
+    #   "%.4f",
+    #   multiplier * beta
+    # ),
+    # se = sprintf(
+    #   "%.4f",
+    #   multiplier * se
+    # ),
+    hr_ci = sprintf(
+      "%.3f (%.3f–%.3f)",
+      exp(multiplier * beta),
+      exp(multiplier * (beta - 1.96 * se)),
+      exp(multiplier * (beta + 1.96 * se))
+    ),
+    p_display = ifelse(
+      p < 0.001,
+      "<.001",
+      sprintf("%.3f", p)
+    ),
+    row.names = NULL
+  )
+}
+
+supplement_data <- bind_rows(
+  get_all_cox_coefficients(
+    cox_unadj_piecewise_v2,
+    "Model 1: unadjusted"
+  ),
+  get_all_cox_coefficients(
+    cox_piecewise_m2_v2,
+    "Model 2: partially adjusted"
+  ),
+  get_all_cox_coefficients(
+    cox_piecewise_m3_v2,
+    "Model 3: fully adjusted"
+  )
+)
+
+rownames(supplement_data) <- NULL
+
+supplement_table_V2 <- supplement_data |>
+  gt(
+    groupname_col = "model",
+    rowname_col = NULL
+  ) |>
+  tab_header(
+    title = paste(
+      "eTable 8.2 Detailed Results From Unadjusted, Partially Adjusted, and Fully Adjusted Piecewise Cox Regression Models of the Association Between Baseline Contrast Sensitivity and Hip Fracture",
+      "With Visit 2 as Baseline"
+    )
+  ) |>
+  cols_label(
+    variable = "Variable",
+    hr_ci = "HR (95% CI)",
+    p_display = "P value"
+  ) |>
+  cols_align(
+    align = "left",
+    columns = variable
+  ) |>
+  cols_align(
+    align = "center",
+    columns = c(
+      hr_ci, p_display
+    )
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "Contrast sensitivity coefficients and HRs are per",
+      "10-point higher baseline score. Other continuous-variable",
+      "estimates are per one unit of their modelled scale.",
+      "Variables used only for stratification have no coefficient",
+      "and are therefore not listed.",
+      "Contrast sensitivity measurements from visit 2 were used when available; otherwise, visit 1 measurements were used.",
+      "Follow-up began at visit 2, and the <10-year and ≥10-year intervals refer to time since that visit."
+    )
+  )
+
+supplement_table_V2
+
+
+```
+
+### 5. Assumed constant hazard ratios over the full follow-up period
+
+#### eTable 9.1 Asssumed constant hazards
+
+```{r}
+
+
+### Sensitivity Don't consider PH assumption, no piece-wise Cox model.
+
+
+# ============================================================
+# 1. Model formulas: full follow-up, no time split
+# ============================================================
+
+# hip_event must be numeric: 0 = censored, 1 = hip fracture
+table(frac_vision$hip_event, useNA = "ifany")
+
+cox_full_m1 <- coxph(
+  Surv(V1HIPF, hip_event) ~
+    V1CSAVG,
+  data = frac_vision,
+  ties = "efron",
+  x = TRUE
+)
+summary(cox_full_m1)
+
+cox_full_m2 <- coxph(
+  Surv(V1HIPF, hip_event) ~
+    V1CSAVG +
+    age_group +
+    V1CAT +
+    V1BMI +
+    V1ACCORR +
+    V1FALL +
+    V1FX50 +
+    V1SHT3MS +
+    V1LIFDRY_Z +
+    V1CHRTM +
+    V1GRPAVG +
+    V1WLKSPD+
+    V1OESUSE+
+    V1THIUSE +
+    V1CAUSE
+  ,
+  data = frac_vision,
+  ties = "efron",
+  x = TRUE
+)
+summary(cox_full_m2)
+
+cox_full_m3 <- coxph(
+  Surv(V1HIPF, hip_event) ~
+    V1CSAVG +
+    age_group +
+    V1CAT +
+    V1BMI+
+    V1ACCORR +
+    V1GLAS +
+    V1FALL +
+    V1FX50 +
+    V1SHT3MS +
+    V1EDUC +
+    V1SMOKE +
+    V1LIFDRY_Z +
+    V1EXER+
+    V1TTLFWT_Z +
+    V1CHRTM +
+    V1GRPAVG +
+    V1WLKSPD +
+    V1OESUSE +
+    V1STRUSE+
+    V1SZUSE +
+     V1THIUSE +
+     V1THYUSE +
+     V1VTDUSE +
+     V1CAUSE +
+      V1LNBNZ +
+    V1ANTDEP +
+    V1COMP2+
+    
+    charlson,
+  data = frac_vision,
+  ties = "efron",
+  x = TRUE
+)
+
+summary(cox_full_m3)
+
+cox_full_models <- list(
+  "Model 1: unadjusted" = cox_full_m1,
+  "Model 2: partially adjusted" = cox_full_m2,
+  "Model 3: fully adjusted" = cox_full_m3
+)
+
+# ============================================================
+# 2. Shared formatting functions
+# ============================================================
+
+format_p <- function(p) {
+  ifelse(
+    is.na(p),
+    NA_character_,
+    ifelse(p < 0.001, "<.001", sprintf("%.3f", p))
+  )
+}
+
+format_hr_ci <- function(beta, se) {
+  sprintf(
+    "%.3f (%.3f–%.3f)",
+    exp(beta),
+    exp(beta - 1.96 * se),
+    exp(beta + 1.96 * se)
+  )
+}
+
+# ============================================================
+# 3. Main table: eTable 8.1
+# ============================================================
+
+get_full_cs_result <- function(fit, model_name) {
+  
+  s <- summary(fit)
+  
+  if (!"V1CSAVG" %in% rownames(s$coefficients)) {
+    stop("V1CSAVG coefficient not found in ", model_name)
+  }
+  
+  beta <- s$coefficients["V1CSAVG", "coef"]
+  se <- s$coefficients["V1CSAVG", "se(coef)"]
+  p <- s$coefficients["V1CSAVG", "Pr(>|z|)"]
+  
+  data.frame(
+    model = model_name,
+    hr_ci = format_hr_ci(10 * beta, 10 * se),
+    p_display = format_p(p),
+    row.names = NULL
+  )
+}
+
+cox_full_main_data <- purrr::imap_dfr(
+  cox_full_models,
+  get_full_cs_result
+)
+
+rownames(cox_full_main_data) <- NULL
+
+cox_full_main_table <- cox_full_main_data |>
+  gt(rowname_col = NULL) |>
+  tab_header(
+    title = paste(
+      "eTable 9.1 Results From Unadjusted, Partially Adjusted, and Fully Adjusted Cox Regression Models of the Association", 
+      "Between Baseline Contrast Sensitivity and Hip Fracture Over the Full Follow-up Period"
+    )
+  ) |>
+  cols_label(
+    model = "Model",
+    hr_ci = "HR (95% CI)",
+    p_display = "P value"
+  ) |>
+  cols_align(
+    align = "left",
+    columns = model
+  ) |>
+  cols_align(
+    align = "center",
+    columns = -model
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "HRs represent the association per 10-point higher",
+      "original baseline contrast sensitivity score.",
+      "Each model covers the full follow-up period."
+    )
+  )
+
+cox_full_main_table
+
+```
+
+#### eTable 9.2
+
+```{r}
+# ============================================================
+# 4. Labels for the supplementary table
+# ============================================================
+
+label_cox_term <- function(term) {
+  
+  labels <- c(
+    V1CSAVG =
+      "Contrast sensitivity (per 10 points)",
+    age_group = "Age group",
+  V1CAT = "Cataract status",
+  V1BMI = "Body mass index",
+  V1ACCORR = "Corrected visual acuity",
+  V1GLAS = "Glasses use",
+  V1FALL = "Falls in the past 12 months",
+  V1FX50 = "Fracture after age 50",
+  V1SHT3MS = "Short MMSE score",
+  V1EDUC = "Education, years",
+  V1SMOKE = "Smoking status",
+  V1LIFDRY_Z = "Lifetime alcohol use, per SD",
+  V1EXER ="Take walks for exercise",
+  V1TTLFWT_Z =
+    "Intensity-weighted lifetime physical activity, per SD",
+  V1CHRTM = "Time to complete 5 chair stands",
+  V1GRPAVG = "Grip strength",
+  V1WLKSPD = "Walking speed",
+  V1OESUSE ="Oral estrogen use",
+  V1STRUSE ="Steroid pills use",
+  
+  
+  V1THIUSE ="Thiazide use", 
+  V1THYUSE = "Thyroid hormones use",  
+  V1VTDUSE= "Vatamin D use",
+  V1CAUSE= "Calcium sumpplement use",
+  
+  
+  
+  
+  V1LNBNZ="Long-acting benzodiazepine use in the past 12 months",
+  V1SZUSE="Seizure medication use",
+  V1ANTDEP="Taken antidepressants in the past 12 months",
+  V1COMP2="Self-rated overall health",
+  charlson = "Comorbidity score"
+  )
+  
+  if (term %in% names(labels)) {
+    return(unname(labels[term]))
+  }
+  
+  factor_prefixes <- c(
+    age_group = "Age group",
+    V1CAT = "Cataract",
+    V1GLAS = "Glasses use",
+    V1FALL = "Baseline fall",
+    V1FX50 = "Fracture after age 50",
+    V1SMOKE = "Smoking status",
+    V1EXER ="Take walks for exercise",
+    V1OESUSE ="Oral estrogen use",
+  V1STRUSE ="Steroid pills use",
+  V1LNBNZ="Long-acting benzodiazepine use in the past 12 months",
+  V1SZUSE="Seizure medication use",
+  V1ANTDEP="Taken antidepressants in the past 12 months",
+  V1COMP2="Self-rated overall health",
+  V1THIUSE = "Thiazide use",
+V1THYUSE = "Thyroid hormone use",
+V1VTDUSE = "Vitamin D use",
+V1CAUSE = "Calcium supplement use"
+  
+  
+  )
+  
+  for (prefix in names(factor_prefixes)) {
+    if (startsWith(term, prefix)) {
+      category <- substring(
+        term,
+        nchar(prefix) + 1
+      )
+      
+      return(paste0(
+        unname(factor_prefixes[prefix]),
+        ": ",
+        category
+      ))
+    }
+  }
+  
+  # Preserve an unexpected coefficient name for review.
+  term
+}
+
+# ============================================================
+# 5. Supplementary table: all fitted coefficients
+# ============================================================
+
+get_full_all_results <- function(fit, model_name) {
+  
+  s <- summary(fit)
+  coefficient_table <- s$coefficients
+  
+  terms <- rownames(coefficient_table)
+  beta <- coefficient_table[, "coef"]
+  se <- coefficient_table[, "se(coef)"]
+  p <- coefficient_table[, "Pr(>|z|)"]
+  
+  # Only V1CSAVG is displayed per 10 points.
+  multiplier <- ifelse(
+    terms == "V1CSAVG",
+    10,
+    1
+  )
+  
+  display_terms <- vapply(
+    terms,
+    label_cox_term,
+    character(1),
+    USE.NAMES = FALSE
+  )
+  
+  data.frame(
+    model = model_name,
+    variable = display_terms,
+    hr_ci = format_hr_ci(
+      multiplier * beta,
+      multiplier * se
+    ),
+    p_display = format_p(p),
+    row.names = NULL
+  )
+}
+
+cox_full_supplement_data <- purrr::imap_dfr(
+  cox_full_models,
+  get_full_all_results
+)
+
+rownames(cox_full_supplement_data) <- NULL
+
+cox_full_supplement_table <- cox_full_supplement_data |>
+  gt(
+    groupname_col = "model",
+    rowname_col = NULL
+  ) |>
+  tab_header(
+    title = paste(
+"eTable 9.2 Detailed Results From Unadjusted, Partially Adjusted, and Fully Adjusted Cox Regression Models of the Association", 
+      "Between Baseline Contrast Sensitivity and Hip Fracture Over the Full Follow-up Period"
+    )
+  ) |>
+  cols_label(
+    variable = "Variable",
+    hr_ci = "HR (95% CI)",
+    p_display = "P value"
+  ) |>
+  cols_align(
+    align = "left",
+    columns = variable
+  ) |>
+  cols_align(
+    align = "center",
+    columns = c(
+      hr_ci,
+      p_display
+    )
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "These analyses assumed constant hazard ratios over the full follow-up period, despite detected violations of the proportional hazards assumption",
+      "The contrast sensitivity coefficient and HR are per",
+      "10-point higher original baseline score.",
+      "Other continuous-variable estimates are per one unit",
+      "of their modelled scale. Categorical estimates compare",
+      "each listed category with its model reference category."
+    )
+  )
+
+cox_full_supplement_table
+
+
+```
+
+## Secondary exposure for low and high spatial frequency.
+
+### Low spatial frequency
+
+#### Prepare the dataset
+
+```{r}
+## prepare the dataset
+  
+hip_split_l <- survSplit(
+    Surv(V1HIPF, hip_event) ~ .,
+    data = frac_vision,
+    cut = 10 * 365.25,
+    start = "tstart",
+    end = "tstop",
+    event = "hip_event",
+    episode = "follow_period"
+  )
+  
+  hip_split_l <- hip_split_l |>
+    mutate(
+      follow_period = factor(
+        follow_period,
+        levels = c(1, 2),
+        labels = c("<10 years", "10+ years")
+      ),
+      
+      # Period-specific contrast-sensitivity variables
+      CSL_before10 = if_else(
+        follow_period == "<10 years",
+        V1CSLAVG_Z,
+        0
+      ),
+      
+      CSL_after10 = if_else(
+        follow_period == "10+ years",
+        V1CSLAVG_Z,
+        0
+      )
+    )
+  
+  hip_split_l |>
+    group_by(follow_period) |>
+    summarise(
+      intervals = n(),
+      participants = n_distinct(ID),
+      hip_fractures = sum(hip_event == 1, na.rm = TRUE),
+      .groups = "drop"
+    )
+  
+```
+
+```{r}
+time_linear <- function(x, t, ...) {
+  x * (t / 365.25 - 10)
+}
+
+cox_piecewise_m3_l <- coxph(
+  Surv(tstart, tstop, hip_event) ~
+    CSL_before10 +
+    CSL_after10 +
+    strata(age_group) +
+    V1CAT +
+    V1BMI +
+    V1ACCORR +
+    V1GLAS +
+    V1FALL +
+    strata(V1FX50) +
+    V1SHT3MS +
+    V1EDUC +
+    V1SMOKE +
+    V1LIFDRY_Z +
+    V1EXER +
+    V1TTLFWT_Z +
+    V1CHRTM +
+    V1GRPAVG +
+    V1WLKSPD +
+    V1OESUSE+
+     V1STRUSE+
+     V1SZUSE+
+    
+    V1THIUSE +
+     V1THYUSE +
+     V1VTDUSE +
+     V1CAUSE +
+    
+     V1LNBNZ+
+     V1ANTDEP+
+     V1COMP2+
+    charlson +
+    tt(V1CHRTM) +
+    tt(V1GRPAVG) +
+    tt(V1WLKSPD),
+  data = hip_split_l,
+  tt = list(
+    time_linear,
+    time_linear,
+    time_linear
+  ),
+  ties = "efron",
+  x = TRUE
+)
+
+summary(cox_piecewise_m3_l)
+```
+
+### High spatial frequency
+
+#### Prepare the dataset
+
+```{r}
+## prepare the dataset
+  
+hip_split_h <- survSplit(
+    Surv(V1HIPF, hip_event) ~ .,
+    data = frac_vision,
+    cut = 10 * 365.25,
+    start = "tstart",
+    end = "tstop",
+    event = "hip_event",
+    episode = "follow_period"
+  )
+  
+  hip_split_h <- hip_split_h |>
+    mutate(
+      follow_period = factor(
+        follow_period,
+        levels = c(1, 2),
+        labels = c("<10 years", "10+ years")
+      ),
+      
+      # Period-specific contrast-sensitivity variables
+      CSH_before10 = if_else(
+        follow_period == "<10 years",
+        V1CSHAVG_Z,
+        0
+      ),
+      
+      CSH_after10 = if_else(
+        follow_period == "10+ years",
+        V1CSHAVG_Z,
+        0
+      )
+    )
+  
+  hip_split_h |>
+    group_by(follow_period) |>
+    summarise(
+      intervals = n(),
+      participants = n_distinct(ID),
+      hip_fractures = sum(hip_event == 1, na.rm = TRUE),
+      .groups = "drop"
+    )
+  
+```
+
+```{r}
+
+cox_piecewise_m3_h <- coxph(
+  Surv(tstart, tstop, hip_event) ~
+    CSH_before10 +
+    CSH_after10 +
+    strata(age_group) +
+    V1CAT +
+    V1BMI +
+    V1ACCORR +
+    V1GLAS +
+    V1FALL +
+    strata(V1FX50) +
+    V1SHT3MS +
+    V1EDUC +
+    V1SMOKE +
+    V1LIFDRY_Z +
+    V1EXER +
+    V1TTLFWT_Z +
+    V1CHRTM +
+    V1GRPAVG +
+    V1WLKSPD +
+    V1OESUSE+
+     V1STRUSE+
+     V1SZUSE+
+    V1THIUSE +
+     V1THYUSE +
+     V1VTDUSE +
+     V1CAUSE +
+     V1LNBNZ+
+     V1ANTDEP+
+     V1COMP2+
+    charlson +
+    tt(V1CHRTM) +
+    tt(V1GRPAVG) +
+    tt(V1WLKSPD),
+  data = hip_split_h,
+  tt = list(
+    time_linear,
+    time_linear,
+    time_linear
+  ),
+  ties = "efron",
+  x = TRUE
+)
+
+summary(cox_piecewise_m3_h)
+```
+
+## eTable 10.1
+
+```{r}
+library(dplyr)
+library(tidyr)
+library(gt)
+
+
+# Extract period-specific exposure results
+extract_component <- function(fit, terms, component) {
+
+  s <- summary(fit)
+
+  tibble(
+    Component = component,
+    Period = c("<10 years", "≥10 years"),
+    HR = s$conf.int[terms, "exp(coef)"],
+    Lower = s$conf.int[terms, "lower .95"],
+    Upper = s$conf.int[terms, "upper .95"],
+    P = s$coefficients[terms, "Pr(>|z|)"]
+  )
+}
+
+# Combine results from the separate models
+etable9_data <- bind_rows(
+  extract_component(
+    fit = cox_piecewise_m3_l,
+    terms = c("CSL_before10", "CSL_after10"),
+    component = "Low spatial frequency"
+  ),
+  extract_component(
+    fit = cox_piecewise_m3_h,
+    terms = c("CSH_before10", "CSH_after10"),
+    component = "High spatial frequency"
+  )
+) |>
+  mutate(
+    `HR (95% CI)` = sprintf(
+      "%.3f (%.3f–%.3f)", HR, Lower, Upper
+    ),
+    `P value` = case_when(
+      is.na(P) ~ NA_character_,
+      P < 0.001 ~ "<.001",
+      TRUE ~ sub("^0", "", sprintf("%.3f", P))
+    )
+  ) |>
+  select(Component, Period, `HR (95% CI)`, `P value`)
+
+
+# Reshape the previously created etable9_data
+etable9_wide <- etable9_data |>
+  mutate(
+    Period = case_when(
+      Period == "<10 years" ~ "early",
+      Period == "≥10 years" ~ "late"
+    )
+  ) |>
+  pivot_wider(
+    names_from = Period,
+    values_from = c(`HR (95% CI)`, `P value`),
+    names_glue = "{.value}_{Period}"
+  ) |>
+  select(
+    Component,
+    `HR (95% CI)_early`, `P value_early`,
+    `HR (95% CI)_late`, `P value_late`
+  )
+
+etable9 <- etable9_wide |>
+  gt() |>
+  tab_header(
+    title = md(
+      "**eTable 10.1 Associations of Low- and High-Spatial-Frequency Contrast Sensitivity With Incident Hip Fracture**"
+    )
+  ) |>
+  tab_spanner(
+    label = "Follow-up <10 years",
+    columns = c(`HR (95% CI)_early`, `P value_early`)
+  ) |>
+  tab_spanner(
+    label = "Follow-up ≥10 years",
+    columns = c(`HR (95% CI)_late`, `P value_late`)
+  ) |>
+  cols_label(
+    Component = "Component",
+    `HR (95% CI)_early` = "HR (95% CI)",
+    `P value_early` = "P value",
+    `HR (95% CI)_late` = "HR (95% CI)",
+    `P value_late` = "P value"
+  ) |>
+  cols_align(
+    align = "left",
+    columns = Component
+  ) |>
+  cols_align(
+    align = "center",
+    columns = -Component
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "HRs are expressed per 1-SD higher baseline component score.",
+      "Low- and high-spatial-frequency contrast sensitivity",
+      "were fitted in separate fully adjusted models."
+    )
+  ) |>
+  tab_source_note(
+  source_note = paste(
+    "Results are from fully adjusted piecewise Cox regression models",
+    "with stratification by age group and history of fracture after age 50",
+    "and time-varying coefficients for chair stand time, grip strength,",
+    "and walking speed."
+  )
+  ) |>
+  # tab_source_note(
+  #   source_note = paste(
+  #     "These analyses were exploratory;",
+  #     "P values were not adjusted for multiple testing."
+  #     )
+  # ) |>
+  tab_options(
+    table.font.names = "Arial",
+    table.font.size = px(12),
+    heading.align = "left",
+    data_row.padding = px(6),
+    source_notes.font.size = px(10)
+  )
+
+etable9
+```
+
+
+# eTable 10.2 Details of low spatial frequency
+
+```{r}
+
+get_full_all_results <- function(fit, model_name) {
+  
+  s <- summary(fit)
+  coefficient_table <- s$coefficients
+  
+  terms <- rownames(coefficient_table)
+  beta <- coefficient_table[, "coef"]
+  se <- coefficient_table[, "se(coef)"]
+  p <- coefficient_table[, "Pr(>|z|)"]
+  
+  # Only V1CSAVG is displayed per 10 points.
+  multiplier <- ifelse(
+    terms == "V1CSAVG",
+    10,
+    1
+  )
+  
+  display_terms <- vapply(
+    terms,
+    label_fg_term,
+    character(1),
+    USE.NAMES = FALSE
+  )
+  
+  data.frame(
+    model = model_name,
+    variable = display_terms,
+    hr_ci = format_hr_ci(
+      multiplier * beta,
+      multiplier * se
+    ),
+    p_display = format_p(p),
+    row.names = NULL
+  )
+}
+
+cox_low_supplement_data <- get_full_all_results(cox_piecewise_m3_l, "fully adjusted")
+ 
+
+rownames(cox_full_supplement_data) <- NULL
+
+cox_low_supplement_table <- cox_low_supplement_data |>select(-model) |> 
+  gt(
+    #groupname_col = "model",
+    rowname_col = NULL
+  ) |>
+  tab_header(
+    title = paste(
+"eTable 10.2 Detailed Results From Fully Adjusted Piecewise Cox Regression Models of the Association", 
+      "Between Baseline Low Frequency Contrast Sensitivity and Hip Fracture"
+    )
+  ) |>
+  cols_label(
+    variable = "Variable",
+    hr_ci = "HR (95% CI)",
+    p_display = "P value"
+  ) |>
+  cols_align(
+    align = "left",
+    columns = variable
+  ) |>
+  cols_align(
+    align = "center",
+    columns = c(
+      hr_ci,
+      p_display
+    )
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "The low spatial frequency contrast sensitivity coefficient and HR are per",
+      "10-point higher original baseline score.",
+      "Other continuous-variable estimates are per one unit",
+      "of their modelled scale. Categorical estimates compare",
+      "each listed category with its model reference category."
+    )
+  )
+
+cox_low_supplement_table
+```
+
+## eTable 10.3
+
+```{r}
+
+cox_high_supplement_data <- get_full_all_results(cox_piecewise_m3_h, "fully adjusted")
+ 
+
+rownames(cox_high_supplement_data) <- NULL
+
+cox_high_supplement_table <- cox_high_supplement_data |>select(-model) |> 
+  gt(
+    #groupname_col = "model",
+    rowname_col = NULL
+  ) |>
+  tab_header(
+    title = paste(
+"eTable 10.3 Detailed Results From Fully Adjusted Piecewise Cox Regression Models of the Association", 
+      "Between Baseline High Frequency Contrast Sensitivity and Hip Fracture"
+    )
+  ) |>
+  cols_label(
+    variable = "Variable",
+    hr_ci = "HR (95% CI)",
+    p_display = "P value"
+  ) |>
+  cols_align(
+    align = "left",
+    columns = variable
+  ) |>
+  cols_align(
+    align = "center",
+    columns = c(
+      hr_ci,
+      p_display
+    )
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "The high spatial frequency contrast sensitivity coefficient and HR are per",
+      "10-point higher original baseline score.",
+      "Other continuous-variable estimates are per one unit",
+      "of their modelled scale. Categorical estimates compare",
+      "each listed category with its model reference category."
+    )
+  )
+
+cox_high_supplement_table
+
+
+
+
+```
